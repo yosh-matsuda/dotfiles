@@ -129,6 +129,9 @@ if IsInteractiveTerminal; then
         [ "${DOTFILES_NO_HERDR:-}" != "1" ] &&
         command -v herdr >/dev/null 2>&1 &&
         ! pgrep -u "$(id -u)" -fx '(.*/)?herdr' >/dev/null 2>&1; then
+        # WezTerm opens a new tab or split in the directory that the current pane reported with OSC 7. herdr does not
+        # relay it, so WezTerm would take the Windows working directory of wsl.exe and start the tab in /mnt/c/Users/...
+        printf '\033]7;file://%s%s\007' "$(uname -n)" "$HOME"
         # exec しないのは、デタッチ後もログインシェルを残して herdr 自体の更新をできるようにするため
         herdr
     fi
