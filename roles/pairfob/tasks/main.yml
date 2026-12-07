@@ -39,7 +39,9 @@
   # The installer and `pairfob service install` rewrite pairfob.service and drop
   # any variable added to it, so additions live in a drop-in. The service PATH
   # lacks Homebrew, and a reinstall started from a herdr plugin pane may not
-  # find herdr to record it, so HERDR_BIN is pinned here as well.
+  # find herdr to record it, so HERDR_BIN is pinned here as well. Outside WSL,
+  # Pairfob does not start the herdr server: the first SSH attach from a saved
+  # machine starts it, so that its panes get SSH_CONNECTION.
   - name: Configure the Pairfob service environment
     ansible.builtin.copy:
       dest: "{{ pairfob_systemd_dropin_dir }}/dotfiles.conf"
@@ -47,6 +49,7 @@
       content: |
         [Service]
         Environment="HERDR_BIN={{ pairfob_herdr_binary_path }}"
+        Environment="PAIRFOB_HERDR_AUTOSTART={{ '1' if is_wsl else '0' }}"
     register: pairfob_dropin
 
   - name: Fetch Pairfob release checksums
