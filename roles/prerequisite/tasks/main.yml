@@ -1,3 +1,37 @@
+# The Ubuntu archive lags far behind gh releases, so gh comes from the official repository.
+- name: Add the GitHub CLI APT repository
+  become: true
+  when: is_ubuntu
+  block:
+  - name: Ensure APT keyrings directory exists
+    ansible.builtin.file:
+      path: /etc/apt/keyrings
+      state: directory
+      mode: "0755"
+
+  # The checksum is the one published in cli/cli docs/install_linux.md; a new key fails here.
+  - name: Download GitHub CLI archive keyring
+    ansible.builtin.get_url:
+      url: https://cli.github.com/packages/githubcli-archive-keyring.gpg
+      dest: /etc/apt/keyrings/githubcli-archive-keyring.gpg
+      checksum: sha256:6084d5d7bd8e288441e0e94fc6275570895da18e6751f70f057485dc2d1a811b
+      mode: "0644"
+
+  - name: Get dpkg architecture
+    ansible.builtin.command:
+      argv:
+      - dpkg
+      - --print-architecture
+    register: prerequisite_dpkg_arch
+    changed_when: false
+    check_mode: false
+
+  - name: Add GitHub CLI APT source
+    ansible.builtin.copy:
+      dest: /etc/apt/sources.list.d/github-cli.list
+      content: "deb [arch={{ prerequisite_dpkg_arch.stdout }} signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\n"
+      mode: "0644"
+
 - name: APT packages
   become: true
   when: is_ubuntu

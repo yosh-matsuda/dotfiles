@@ -11,6 +11,7 @@ On Ubuntu, WSL, and macOS, with the Ansible playbook:
 -   dotfiles in the home directory
 -   XDG config files
 -   Homebrew packages and casks, including Copilot CLI
+-   GitHub CLI (`gh`) and its shared settings on Ubuntu
 -   pipx packages
 -   Docker on WSL
 -   herdr and automatic startup in WezTerm on WSL
@@ -99,6 +100,21 @@ dotfiles_env_files:
 -   Each directory gets mode `0700` and each file the playbook writes gets `0600`.
 -   The playbook appends each directory to `~/.config/dotfiles/env_dirs`, one per line, relative to `~/.config`. A directory removed from `local.vars.yml` stays in the list; delete its line by hand. A directory added to the list by hand is read too.
 -   [env_files.fish](files/xdg_config/fish/conf.d/env_files.fish) exports every `NAME=value` line of `~/.config/<dir>/*.env` for each directory in that list when fish starts. It skips blank lines and `#` comments, accepts a leading `export`, and strips one pair of matching quotes around the value. Other shells do not read the files.
+
+### GitHub CLI
+
+On Ubuntu, the `prerequisite` role adds the official APT repository of GitHub CLI and installs `gh` with the other APT packages, because the Ubuntu archive ships an old release. The keyring download is pinned to the SHA256 published in [cli/cli docs/install_linux.md](https://github.com/cli/cli/blob/trunk/docs/install_linux.md); when GitHub replaces the key, the task fails until the checksum is updated.
+
+Log in once on each machine, and do not share a token through `local.vars.yml`:
+
+```bash
+$ gh auth login
+```
+
+-   The `dotfiles` role links only [files/gh/config.yml](files/gh/config.yml) into `~/.config/gh`. `hosts.yml` holds the login, in plain text on hosts without a keyring such as WSL and SSH hosts, so it stays on each machine. gh rewrites `config.yml` in place, so `gh config set` and `gh alias set` change the tracked file.
+-   The shared settings use HTTPS for Git operations and turn off gh telemetry.
+-   `~/.gitconfig` sets `gh auth git-credential` as the credential helper for `github.com` and `gist.github.com`, what `gh auth setup-git` writes. The playbook renders `~/.gitconfig` from [files/templates/.gitconfig](files/templates/.gitconfig) on every run, so do not run `gh auth setup-git` by hand. Without a login, Git asks for the credentials as before.
+-   Each run checks `gh auth status` and prints `gh is not logged in to github.com on this host` for a host without a login.
 
 ## Windows
 

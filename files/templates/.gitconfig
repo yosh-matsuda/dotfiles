@@ -13,3 +13,12 @@
 	autosquash = true
 [init]
     defaultBranch = main
+{% if is_ubuntu %}
+# What `gh auth setup-git` writes; the playbook renders this file, so it is kept here.
+[credential "https://github.com"]
+	helper =
+	helper = !gh auth git-credential
+[credential "https://gist.github.com"]
+	helper =
+	helper = !gh auth git-credential
+{% endif %}

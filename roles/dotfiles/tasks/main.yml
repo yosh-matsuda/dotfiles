@@ -102,6 +102,47 @@
     dotfiles_link_file_type: file
     dotfiles_link_backup_existing: true
 
+# Only config.yml is shared: hosts.yml holds the login, in plain text on hosts
+# without a keyring. gh rewrites config.yml in place, so the link stays.
+- name: Ensure gh config directory exists
+  when: is_ubuntu
+  ansible.builtin.file:
+    path: "{{ xdg_config_home }}/gh"
+    state: directory
+    mode: "0700"
+
+- name: Create symbolic links for gh config files
+  when: is_ubuntu
+  ansible.builtin.include_tasks: symlink_entries.yml
+  vars:
+    dotfiles_link_source_path: "{{ home_dir }}/dotfiles/files/gh"
+    dotfiles_link_dest_dir: "{{ xdg_config_home }}/gh"
+    dotfiles_link_file_type: file
+    dotfiles_link_backup_existing: true
+
+# The login is per host and interactive, so the playbook only reports it.
+- name: Check gh login
+  when: is_ubuntu
+  ansible.builtin.command:
+    argv:
+    - gh
+    - auth
+    - status
+    - --active
+    - --hostname
+    - github.com
+  register: dotfiles_gh_auth_status
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Report missing gh login
+  when:
+  - dotfiles_gh_auth_status is not skipped
+  - dotfiles_gh_auth_status.rc | default(1) != 0
+  ansible.builtin.debug:
+    msg: "gh is not logged in to github.com on this host; run `gh auth login` there."
+
 - name: Ensure herdr config directory exists
   ansible.builtin.file:
     path: "{{ xdg_config_home }}/herdr"

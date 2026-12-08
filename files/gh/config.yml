@@ -1,0 +1,3 @@
+version: "1"
+git_protocol: https
+telemetry: disabled

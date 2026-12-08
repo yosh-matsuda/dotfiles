@@ -54,6 +54,8 @@ prerequisite_apt_packages:
 - ripgrep
 - jq
 - btop
+# From the GitHub CLI repository that the prerequisite role adds
+- gh
 # For C++ development
 - build-essential
 - cmake
