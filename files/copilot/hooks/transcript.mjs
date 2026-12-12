@@ -134,7 +134,7 @@ function readPending(path, tool, callId, denialMark) {
                 }
                 request = data;
                 text = data.content || "";
-                collect = !text && Boolean(data.apiCallId) && data.chunkIndex !== 0;
+                collect = Boolean(data.apiCallId) && data.chunkIndex !== 0;
             } else if (collect && sameResponse(request, data) && !data.toolRequests?.length) {
                 if (data.phase === "commentary" && data.content) {
                     text = data.content + (text ? "\n" + text : "");
@@ -166,17 +166,21 @@ function millis(value) {
 export async function finalReply(input) {
     const path = input.transcriptPath ?? input.transcript_path;
     const id = input.sessionId ?? input.session_id;
+    const reason = input.stopReason ?? input.stop_reason;
     if (!path || isSubagent(input) || input.stop_hook_active || input.stopHookActive
-        || (id && basename(dirname(normalize(path))) !== id)) {
+        || (reason && reason !== "end_turn") || (id && basename(dirname(normalize(path))) !== id)) {
         return undefined;
     }
+    const stop = millis(input.timestamp);
+    const reference = Number.isFinite(stop) ? stop : Date.now();
     return waitFor(() => {
         for (const { type, data, timestamp } of turnEvents(path)) {
             if (type !== "assistant.message") {
                 continue;
             }
-            if (data.toolRequests?.length || data.phase === "commentary"
-                || Math.abs(millis(input.timestamp) - millis(timestamp)) > 5000) {
+            const time = millis(timestamp);
+            if (data.toolRequests?.length || data.phase === "commentary" || !Number.isFinite(time)
+                || Math.abs(reference - time) > 5000) {
                 return undefined;
             }
             if (data.content?.trim()) {

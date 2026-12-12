@@ -7,15 +7,20 @@ const HOLD = /保留|見送|対象外|不要|後回し|ここまで|今回は(?:
 const NEXT = /次(?:は|に|の一手|の作業|の手順|のステップ|の工程|の操作|[：:])|承認(?:待ち|後|が必要)|確認待ち|判断が必要|待ってい|再開|おすすめ|推奨/;
 
 function afterCompaction(path, callId) {
-    if (!path || !callId) {
+    if (!path) {
         return false;
     }
+    const completed = new Set();
     for (const { type, data } of turnEvents(path)) {
         if (type === "session.compaction_complete" && data.success) {
             return true;
         }
-        if (type === "assistant.message" && data.toolRequests?.some((r) =>
-            r.name === "sql" && r.toolCallId !== callId && /\btodos\b/i.test(parse(r.arguments)?.query))) {
+        if (type === "tool.execution_complete") {
+            completed.add(data.toolCallId);
+        }
+        if (type === "assistant.message" && data.toolRequests?.some((r) => r.name === "sql"
+            && (callId ? r.toolCallId !== callId : completed.has(r.toolCallId))
+            && /\btodos\b/i.test(parse(r.arguments)?.query))) {
             return false;
         }
     }
@@ -27,7 +32,14 @@ export function todoReminder(input) {
     if (!query || !/\btodos\b/i.test(query)) {
         return;
     }
-    const resumed = afterCompaction(sessionLog(input), input.toolCallId);
+    let resumed = false;
+    try {
+        resumed = afterCompaction(sessionLog(input), input.toolCallId ?? input.tool_use_id);
+    } catch (error) {
+        if (!["ENOENT", "EACCES", "EPERM"].includes(error.code)) {
+            throw error;
+        }
+    }
     if (!resumed && !DONE.test(query)) {
         return;
     }
@@ -40,8 +52,7 @@ export function todoReminder(input) {
 
 // Require two signals from this turn. A backlog or an undeployed change alone proves nothing.
 export function handoffCheck(input, text) {
-    const reason = input.stopReason ?? input.stop_reason;
-    if ((reason && reason !== "end_turn") || HOLD.test(text) || NEXT.test(text)
+    if (HOLD.test(text) || NEXT.test(text)
         || !(OPEN.test(text) || /完了|終わった|実装済み|修正済み/.test(text))) {
         return;
     }

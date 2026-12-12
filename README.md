@@ -399,7 +399,7 @@ These checks use common SQL forms and Japanese phrases, not a SQL parser or a de
 
 A text is Japanese when kana make up at least 15% of its letters, after code blocks (```` ``` ```` or `~~~`), inline code, URLs, and Markdown links without kana are removed. Kana appear in no other language, so Chinese fails like English, Russian, or Spanish. Texts under 20 letters pass. Measured on one long session, Japanese replies stay above 25% and English replies that quote Japanese terms stay below 13%.
 
-The hooks skip subagents. An error in a check must not deny the tool. The Node hooks report unexpected errors on stderr and leave stdout empty. Restart the CLI after a change to `settings.json`. To test the hooks with isolated transcripts, run `node --test files/copilot/hooks/hooks.test.mjs`.
+The hooks skip subagents. A cancellation does not trigger a rewrite or a toast. An error in a check must not deny the tool. The Node hooks report unexpected errors on stderr and leave stdout empty. Restart the CLI after a change to `settings.json`. To test the hooks with isolated transcripts, run `node --test files/copilot/hooks/hooks.test.mjs`.
 
 ### Question context
 
@@ -411,7 +411,7 @@ The hooks skip subagents. An error in a check must not deny the tool. The Node h
 -   The `message` has fewer than 80 letters.
 -   The form has two or more fields, or it has one field and the `message` holds no reference to its target: `!52`, `#12`, a commit hash, or a URL.
 
-The reason tells the agent to explain each field in the text, to summarize a draft or a plan that it asks to approve and give its path, and to call `ask_user` again. The hook denies once per turn, found by its reason in a `tool.execution_complete` after the last `user.message`. Over 40 days on one machine, 37 of 1445 questions with two or more fields matched, and 8% of those were cancelled against 2% of all questions.
+The reason asks the agent to explain the choices before it retries. For a draft or plan, it also asks for a summary and the path. To avoid repeated denials, the hook looks for its reason in `tool.execution_complete` since the last `user.message`, up to 4 MiB back. Over 40 days on one machine, 37 of 1445 questions with two or more fields matched, and 8% of those were cancelled against 2% of all questions.
 
 A question with one field is mostly a confirmation. 「!52 に auto-merge を設定してよいか」 can be answered from the message alone, but 「3 件の Issue 下書きを読んで、GitLab への登録に進めてよいか」 asked about drafts that the model had written to files and never shown. Over 105 days on another machine, 198 of 1551 questions with one field matched; without the reference rule, 407 would have.
 

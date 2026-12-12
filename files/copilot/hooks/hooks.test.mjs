@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { lacksExplanation } from "./ask-user-context.mjs";
+import { finalReply } from "./transcript.mjs";
 
 const question = { message: "どちらにするのだ？", requestedSchema: { properties: { mode: {} } } };
 const explanation = "手元だけで変更を試す方法と全員に公開する方法があるのだ。今回は手元で試す方法がおすすめなのだ。";
@@ -52,6 +53,7 @@ test("check only the explanation that belongs to this response", (t) => {
     const ask = (...events) => run("ask-user-context", "", [user, ...events]);
     assert.equal(ask(message(explanation, { toolRequests: [request] })), undefined);
     assert.equal(ask(prose(explanation), call), undefined);
+    assert.equal(ask(prose(explanation), message("補足", { toolRequests: [request], chunkIndex: 1 })), undefined);
     assert.equal(ask(prose(explanation.repeat(600)), call), undefined);
     for (const previous of [
         prose(explanation, { apiCallId: "old" }),
@@ -110,9 +112,22 @@ test("check Japanese forms and final replies without blocking a rewrite", (t) =>
     }
     assert.equal(run("reply-language", "stop", [message(english)])?.decision, "block");
     assert.equal(run("reply-language", "stop", [message(english)], { stop_hook_active: true }), undefined);
+    assert.equal(run("reply-language", "stop", [message(english)], { stop_reason: "cancelled" }), undefined);
     assert.equal(run("reply-language", "stop", [message("```xml\n<ask_user>\n```")]), undefined);
     assert.match(run("reply-language", "stop", [message("<ask_user>")])?.reason, /ask_user/);
     assert.equal(run("reply-language", "stop", [message(explanation), { ...message(english), agentId: "child" }]), undefined);
+});
+
+test("a missing stop time or invalid event time does not select an old reply", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "copilot-reply-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const transcriptPath = join(root, "events.jsonl");
+    for (const timestamp of ["invalid", Date.now() - 60000]) {
+        writeFileSync(transcriptPath, JSON.stringify({ ...message("old"), timestamp }));
+        const pending = finalReply({ transcriptPath });
+        writeFileSync(transcriptPath, JSON.stringify(message("current")));
+        assert.equal(await pending, "current");
+    }
 });
 
 const query = "UPDATE todos SET status='done', description='実装を完了。GitLab へは未送信。' WHERE id='demo'";
@@ -129,6 +144,12 @@ test("remind after a completion update and the first TODO check after compaction
     const current = message("", { toolRequests: [{ name: "sql", toolCallId: "read", arguments: { query: read } }] });
     assert.match(post([sql], query)?.additionalContext, /完了条件/);
     assert.match(post([compact, current], read)?.additionalContext, /圧縮/);
+    const anonymous = { toolName: "sql", toolArgs: { query: read } };
+    assert.match(run("handoff", "", [compact, current], anonymous)?.additionalContext, /圧縮/);
+    assert.equal(run("handoff", "", [compact, sql, success, current], anonymous), undefined);
+    assert.match(run("handoff", "", [], {
+        sessionId: "missing", toolCallId: "update", toolArgs: { query },
+    })?.additionalContext, /完了条件/);
     assert.equal(post([compact, sql, success, current], read), undefined);
     assert.equal(post([compact, user, current], read), undefined);
     assert.equal(post([compact], "SELECT 1"), undefined);
@@ -167,14 +188,14 @@ test("notify only the current main reply through a private socket", async (t) =>
     server.listen(join(root, "test.sock"));
     await once(server, "listening");
     t.after(() => server.close());
-    const notify = async (name, events) => {
+    const notify = async (name, events, stop_reason = "end_turn") => {
         mkdirSync(join(root, name));
         const path = join(root, name, "events.jsonl");
         writeFileSync(path, events.map((e) => JSON.stringify(e)).join("\n"));
         const child = spawn("sh", [join(import.meta.dirname, "session-notify.sh")], {
             cwd: root, env: { PATH: process.env.PATH, HERDR_ENV: "1", HERDR_SOCKET_PATH: "test.sock", TMPDIR: root },
         });
-        child.stdin.end(JSON.stringify({ transcript_path: path, session_id: name, timestamp: Date.now() }));
+        child.stdin.end(JSON.stringify({ transcript_path: path, session_id: name, timestamp: Date.now(), stop_reason }));
         const [code] = await once(child, "close");
         assert.equal(code, 0);
     };
@@ -182,6 +203,7 @@ test("notify only the current main reply through a private socket", async (t) =>
     await Promise.all([
         notify("current", [user, message("answer"), { ...message("other"), agentId: "sub" }]),
         notify("old", [old]),
+        notify("cancel", [message("cancelled")], "cancelled"),
         notify("previous", [message("previous answer"), user]),
         notify("progress", [user, prose("progress")]),
         notify("tool", [user, message("tool", { toolRequests: [request] })]),

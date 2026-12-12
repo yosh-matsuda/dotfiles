@@ -87,6 +87,9 @@ def last_assistant_message(path):
     return None, None
 
 
+if first_text("stop_reason", "stopReason") not in (None, "end_turn"):
+    raise SystemExit(0)
+
 body = first_text("message", "notification_message", "notificationMessage")
 transcript = first_text("transcript_path", "transcriptPath")
 
