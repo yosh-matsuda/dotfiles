@@ -58,13 +58,13 @@
   "subagents": {
     "agents": {
       "code-review": {
-        "effortLevel": "high",
-        "model": "gemini-4-carbon"
+        "effortLevel": "xhigh",
+        "model": "gemini-4-neon"
       },
       "general-purpose": {
         "contextTier": "default",
-        "effortLevel": "medium",
-        "model": "gpt-6.2-astra"
+        "effortLevel": "high",
+        "model": "gpt-6.3-astra"
       },
       "research": {
         "contextTier": "default",
@@ -74,7 +74,7 @@
       "rubber-duck": {
         "autoInvoke": true,
         "effortLevel": "high",
-        "model": "gpt-6.2-astra"
+        "model": "gpt-6.3-astra"
       },
       "security-review": {
         "contextTier": "default",
