@@ -9,12 +9,7 @@ set -eu
 [ -n "${HERDR_SOCKET_PATH:-}" ] || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
-hook_input_file="$(mktemp "${TMPDIR:-/tmp}/copilot-session-notify.XXXXXX")" || exit 0
-trap 'rm -f "$hook_input_file"' EXIT HUP INT TERM
-cat >"$hook_input_file" 2>/dev/null || true
-
-HERDR_HOOK_INPUT_FILE="$hook_input_file" python3 - <<'PY'
-import json
+python3 - 3<&0 <<'PY'
 import datetime
 import json
 import os
@@ -28,21 +23,13 @@ RETRY_ATTEMPTS = 8
 RETRY_INTERVAL = 0.25
 
 socket_path = os.environ.get("HERDR_SOCKET_PATH")
-hook_input_file = os.environ.get("HERDR_HOOK_INPUT_FILE")
-if not socket_path:
+try:
+    with os.fdopen(3, encoding="utf-8") as handle:
+        hook_input = json.load(handle)
+except (OSError, ValueError):
     raise SystemExit(0)
-
-hook_input = {}
-if hook_input_file:
-    try:
-        with open(hook_input_file, encoding="utf-8") as handle:
-            content = handle.read()
-        if content.strip():
-            parsed = json.loads(content)
-            if isinstance(parsed, dict):
-                hook_input = parsed
-    except Exception:
-        hook_input = {}
+if not isinstance(hook_input, dict) or hook_input.get("agentId") or hook_input.get("agent_id"):
+    raise SystemExit(0)
 
 
 def first_text(*keys):
@@ -72,23 +59,31 @@ def last_assistant_message(path):
             start = max(0, handle.tell() - TRANSCRIPT_TAIL_BYTES)
             handle.seek(start)
             chunk = handle.read()
-    except Exception:
+    except OSError:
         return None, None
     lines = chunk.split(b"\n")
     if start:
         lines = lines[1:]
     for line in reversed(lines):
-        if b"assistant.message" not in line:
+        if b"assistant.message" not in line and b"user.message" not in line:
             continue
         try:
             event = json.loads(line.decode("utf-8"))
-        except Exception:
+        except ValueError:
             continue
+        data = event.get("data") or {}
+        if event.get("agentId") or data.get("parentToolCallId"):
+            continue
+        if event.get("type") == "user.message":
+            return None, None
         if event.get("type") != "assistant.message":
             continue
-        text = event.get("data", {}).get("content")
+        if data.get("toolRequests") or data.get("phase") == "commentary":
+            return None, None
+        text = data.get("content")
         if isinstance(text, str) and text.strip():
             return " ".join(text.split()), to_epoch(event.get("timestamp"))
+        return None, None
     return None, None
 
 
@@ -150,13 +145,17 @@ if not body and transcript:
     # The reply is still being flushed when the hook starts, and the half written
     # line parses as the previous turn, which reads like a mid-turn toast.
     stop_time = to_epoch(hook_input.get("timestamp"))
+    if stop_time is None:
+        stop_time = time.time()
     for attempt in range(RETRY_ATTEMPTS):
-        body, body_time = last_assistant_message(transcript)
-        fresh = stop_time is None or body_time is None or body_time >= stop_time - FRESH_WINDOW_SECONDS
-        if body and fresh:
+        candidate, body_time = last_assistant_message(transcript)
+        if candidate and body_time is not None and abs(stop_time - body_time) <= FRESH_WINDOW_SECONDS:
+            body = candidate
             break
         if attempt + 1 < RETRY_ATTEMPTS:
             time.sleep(RETRY_INTERVAL)
+    if not body:
+        raise SystemExit(0)
 if not body:
     body = first_text("notification_type", "notificationType", "stop_reason", "stopReason")
 if not body:

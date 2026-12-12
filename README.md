@@ -250,7 +250,7 @@ herdr keeps one agent state per pane and infers it from the visible screen, so t
 
 Subagents raise `Stop` too, which would notify in the middle of a turn. They report their parent's `transcript_path` under their own `session_id`, and the hook drops the event on that mismatch.
 
-Copilot flushes the transcript after the hook has started, so the reply that just ended the turn is often missing or half written. Reading it straight away yields the previous message and the toast looks like it fired mid-turn; the hook therefore retries for two seconds until a reply newer than the `Stop` timestamp appears.
+Copilot can start the hook before it finishes writing the reply. The hook retries for up to two seconds. It skips child messages and rejects progress text, tool requests and replies before the last user message. It sends only a reply within five seconds of `Stop` or, without a timestamp, the hook start. If no such reply appears in the transcript, the hook sends no toast.
 
 `[ui.toast] delivery` must stay `terminal`. `off` also drops `notification.show` on the client side, which would silence the hook as well.
 

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -150,4 +152,39 @@ test("catch a missing handoff after a local completion, not a backlog or an expl
     assert.equal(stop([sql]), undefined);
     assert.equal(stop([sql, { ...success, data: { ...success.data, result: { content: "0 row(s) updated." } } }]), undefined);
     assert.equal(stop([], report), undefined);
+});
+
+test("notify only the current main reply through a private socket", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "notify-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const received = [];
+    const server = createServer((socket) => {
+        socket.once("data", (line) => {
+            received.push(JSON.parse(line).params.body);
+            socket.end("{}\n");
+        });
+    });
+    server.listen(join(root, "test.sock"));
+    await once(server, "listening");
+    t.after(() => server.close());
+    const notify = async (name, events) => {
+        mkdirSync(join(root, name));
+        const path = join(root, name, "events.jsonl");
+        writeFileSync(path, events.map((e) => JSON.stringify(e)).join("\n"));
+        const child = spawn("sh", [join(import.meta.dirname, "session-notify.sh")], {
+            cwd: root, env: { PATH: process.env.PATH, HERDR_ENV: "1", HERDR_SOCKET_PATH: "test.sock", TMPDIR: root },
+        });
+        child.stdin.end(JSON.stringify({ transcript_path: path, session_id: name, timestamp: Date.now() }));
+        const [code] = await once(child, "close");
+        assert.equal(code, 0);
+    };
+    const old = { ...message("stale"), timestamp: Date.now() - 60000 };
+    await Promise.all([
+        notify("current", [user, message("answer"), { ...message("other"), agentId: "sub" }]),
+        notify("old", [old]),
+        notify("previous", [message("previous answer"), user]),
+        notify("progress", [user, prose("progress")]),
+        notify("tool", [user, message("tool", { toolRequests: [request] })]),
+    ]);
+    assert.deepEqual(received, ["answer"]);
 });
