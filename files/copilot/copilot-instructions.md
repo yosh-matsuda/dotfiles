@@ -38,6 +38,21 @@ These rules apply to the conversation only, like the rules above.
     chain of nouns.
 *   Do not use emoji or the words of feel: 「手触り」「解像度を上げる」「腹落ち」.
 
+## Work That Takes More Than One Step
+
+*   Record the agreed steps and their completion conditions in the session TODOs. Include any
+    handoff and the point where you need my approval. Keep the next action current.
+*   After compaction or resumption, check my latest instructions, the relevant TODOs and the actual
+    results. Work can continue while the CLI writes its summary. Verify the state before you repeat
+    an action or mark a step done.
+*   Continue the authorized work without waiting for me to ask what comes next. If you need my
+    decision, explain it and use `ask_user`. If I asked you to pause or cannot answer now,
+    record the decision you need. Do not infer approval.
+*   At a stopping point, say what finished. If related work remains, name the next concrete action
+    and who takes it. If you are waiting, say what for and what happens afterwards.
+    Distinguish my decisions from your recommendations. Omit unrelated TODOs.
+    When the request is complete, do not invent more work.
+
 ## Links in Replies
 
 *   When a reply names a file or a directory on this machine, write it as a Markdown link whose
