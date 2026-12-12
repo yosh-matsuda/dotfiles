@@ -17,11 +17,14 @@ import re
 import sys
 
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
-STATE_VERSION = 2
+STATE_VERSION = 3
 MARKERS = (b'"tool.execution_', b'"subagent.', b'"system.notification"', b'"session.')
 AGENT_ID = re.compile(r"agent_id: ([0-9a-f-]{36})")
 AGENT_STATUS = re.compile(r"agent_id: ([0-9a-f-]{36}), agent_type: [^,]+, status: (\w+)")
-SHELL_STARTED = re.compile(r"^<command (?:started in background with shellId: (\S+?)>|with shellId: (\S+) is still running)")
+SHELL_STARTED = re.compile(
+    r"^<command (?:started in background with shellId: (\S+?)>|"
+    r"with shellId: (\S+) (?:is still running|moved to background by the user))"
+)
 # The output comes first, so this marker ends the result.
 SHELL_DONE = re.compile(r"<shellId: (\S+?) completed with exit code")
 
@@ -67,8 +70,8 @@ def apply(state, event):
         state["mode"] = data.get("newMode") or state["mode"]
     elif kind == "session.compaction_complete":
         state["compactions"] += 1
-    elif data.get("parentToolCallId"):
-        pass  # A subagent's own tools.
+    elif kind.startswith("tool.execution_") and (event.get("agentId") or data.get("parentToolCallId")):
+        return  # A subagent's own tools.
     elif kind == "tool.execution_start":
         call_id, name, args = data.get("toolCallId"), data.get("toolName"), data.get("arguments") or {}
         if call_id and name:
