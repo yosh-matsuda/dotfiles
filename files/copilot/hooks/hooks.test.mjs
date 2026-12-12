@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { lacksExplanation } from "./ask-user-context.mjs";
+
+const question = { message: "どちらにするのだ？", requestedSchema: { properties: { mode: {} } } };
+const explanation = "手元だけで変更を試す方法と全員に公開する方法があるのだ。今回は手元で試す方法がおすすめなのだ。";
+const user = { type: "user.message", data: {} };
+const request = { name: "ask_user", toolCallId: "call" };
+
+function message(content, data = {}) {
+    return {
+        type: "assistant.message",
+        timestamp: new Date().toISOString(),
+        data: { apiCallId: "api", interactionId: "interaction", turnId: "2", content, ...data },
+    };
+}
+
+function fixture(t) {
+    const root = mkdtempSync(join(tmpdir(), "copilot-hooks-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const dir = join(root, "session-state", "test");
+    mkdirSync(dir, { recursive: true });
+    const transcriptPath = join(dir, "events.jsonl");
+    return (name, mode, events, fields = {}) => {
+        writeFileSync(transcriptPath, events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+        const input = {
+            sessionId: "test", transcriptPath, timestamp: Date.now(),
+            toolName: request.name, toolArgs: JSON.stringify(question), ...fields,
+        };
+        const output = execFileSync(process.execPath, [join(import.meta.dirname, `${name}.mjs`), mode], {
+            input: JSON.stringify(input), encoding: "utf8",
+            env: {
+                HOME: dir, COPILOT_HOME: root,
+                COPILOT_CUSTOM_INSTRUCTIONS_DIRS: join(import.meta.dirname, "../souls/zundamon"),
+            },
+        });
+        return output ? JSON.parse(output) : undefined;
+    };
+}
+
+const call = message("", { toolRequests: [request], chunkIndex: 1 });
+const prose = (text, fields) => message(text, { phase: "commentary", chunkIndex: 0, ...fields });
+
+test("check only the explanation that belongs to this response", (t) => {
+    const run = fixture(t);
+    const ask = (...events) => run("ask-user-context", "", [user, ...events]);
+    assert.equal(ask(message(explanation, { toolRequests: [request] })), undefined);
+    assert.equal(ask(prose(explanation), call), undefined);
+    assert.equal(ask(prose(explanation.repeat(600)), call), undefined);
+    for (const previous of [
+        prose(explanation, { apiCallId: "old" }),
+        prose(explanation, { turnId: "1" }),
+        prose(explanation, { interactionId: "other" }),
+        { ...prose(explanation), agentId: "child" },
+        message(explanation, { phase: "final_answer" }),
+    ]) {
+        assert.match(ask(previous, call)?.permissionDecisionReason, /説明が無かった/);
+    }
+    assert.equal(ask(prose(explanation), user, call)?.permissionDecision, "deny");
+    assert.equal(run("ask-user-context", "", [call], { agentId: "child" }), undefined);
+});
+
+test("a denied question costs one retry in the same user turn", (t) => {
+    const run = fixture(t);
+    const denied = run("ask-user-context", "", [call]);
+    const result = {
+        type: "tool.execution_complete",
+        data: { toolCallId: "previous", error: { message: denied.permissionDecisionReason } },
+    };
+    assert.equal(run("ask-user-context", "", [result, call]), undefined);
+    assert.equal(run("ask-user-context", "", [result, user, call])?.permissionDecision, "deny");
+    assert.equal(run("ask-user-context", "", [{ ...result, agentId: "child" }, call])?.permissionDecision, "deny");
+});
+
+test("count visible prose and preserve the single-target exception", () => {
+    assert.ok(lacksExplanation("あ".repeat(39), question));
+    assert.ok(!lacksExplanation("あ".repeat(40), question));
+    assert.ok(lacksExplanation(`[説明](/${"a".repeat(90)})`, question));
+    assert.ok(!lacksExplanation("", { ...question, message: "確認する対象は #123" }));
+    const schema = JSON.stringify({ properties: { branch: {}, tag: {} } });
+    assert.ok(lacksExplanation("", { message: "#123", requestedSchema: schema }));
+    assert.ok(!lacksExplanation("", { message: "あ".repeat(80), requestedSchema: schema }));
+});
+
+test("check both split and inline persona openings and skip child tools", (t) => {
+    const run = fixture(t);
+    const bad = "**ずんだもん**が調べるのだ。";
+    assert.match(run("persona-name", "tool", [prose(bad), call])?.permissionDecisionReason, /ずんだもん/);
+    assert.equal(run("persona-name", "tool", [message(bad, { toolRequests: [request] })])?.permissionDecision, "deny");
+    assert.equal(run("persona-name", "tool", [prose(bad, { apiCallId: "old" }), call]), undefined);
+    assert.equal(run("persona-name", "tool", [prose(bad), call], { agent_id: "child" }), undefined);
+    assert.equal(run("persona-name", "stop", [message(bad)])?.decision, "block");
+    assert.equal(run("persona-name", "stop", [message(bad)], { stopHookActive: true }), undefined);
+});
+
+test("check Japanese forms and final replies without blocking a rewrite", (t) => {
+    const run = fixture(t);
+    const english = "Which of these choices do you prefer?";
+    const schema = { properties: { p: { title: english } } };
+    for (const requestedSchema of [schema, JSON.stringify(schema)]) {
+        assert.equal(run("reply-language", "ask", [], {
+            toolArgs: { message: "選択", requestedSchema },
+        })?.permissionDecision, "deny");
+    }
+    assert.equal(run("reply-language", "stop", [message(english)])?.decision, "block");
+    assert.equal(run("reply-language", "stop", [message(english)], { stop_hook_active: true }), undefined);
+    assert.equal(run("reply-language", "stop", [message("```xml\n<ask_user>\n```")]), undefined);
+    assert.match(run("reply-language", "stop", [message("<ask_user>")])?.reason, /ask_user/);
+    assert.equal(run("reply-language", "stop", [message(explanation), { ...message(english), agentId: "child" }]), undefined);
+});

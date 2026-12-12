@@ -388,7 +388,7 @@ Copilot CLI removes the form of `ask_user` once it is answered, so neither the q
 
 A text is Japanese when kana make up at least 15% of its letters, after code blocks (```` ``` ```` or `~~~`), inline code, URLs, and Markdown links without kana are removed. Kana appear in no other language, so Chinese fails like English, Russian, or Spanish. Texts under 20 letters pass. Measured on one long session, Japanese replies stay above 25% and English replies that quote Japanese terms stay below 13%.
 
-Subagents write their messages into the parent transcript with an `agentId`, and the hook skips those. Every failure exits 0 without output, because a `preToolUse` command hook that crashes denies the tool. The CLI reads `settings.json` at startup, so restart it after a change to the hooks.
+The hooks skip subagents. An error in a check must not deny the tool. The Node hooks report unexpected errors on stderr and leave stdout empty. Restart the CLI after a change to `settings.json`. To test the hooks with isolated transcripts, run `node --test files/copilot/hooks/hooks.test.mjs`.
 
 ### Question context
 
@@ -396,7 +396,7 @@ Subagents write their messages into the parent transcript with an `agentId`, and
 
 `preToolUse` with `matcher: "ask_user"` denies the call when all of these hold:
 
--   The text of the response that calls `ask_user` has fewer than 40 letters, after code blocks are removed.
+-   The response that calls `ask_user` has fewer than 40 letters of explanation. The count excludes code blocks, URLs and link destinations.
 -   The `message` has fewer than 80 letters.
 -   The form has two or more fields, or it has one field and the `message` holds no reference to its target: `!52`, `#12`, a commit hash, or a URL.
 
@@ -404,7 +404,7 @@ The reason tells the agent to explain each field in the text, to summarize a dra
 
 A question with one field is mostly a confirmation. 「!52 に auto-merge を設定してよいか」 can be answered from the message alone, but 「3 件の Issue 下書きを読んで、GitLab への登録に進めてよいか」 asked about drafts that the model had written to files and never shown. Over 105 days on another machine, 198 of 1551 questions with one field matched; without the reference rule, 407 would have.
 
-The hook reads the message from `~/.copilot/session-state/<sessionId>/events.jsonl` like [Persona name](#persona-name), and lets the call through when it cannot find the message.
+Both this hook and [Persona name](#persona-name) use [transcript.mjs](files/copilot/hooks/transcript.mjs). It reads the latest main-agent message from `session-state/<sessionId>/events.jsonl` under `$COPILOT_HOME` or `~/.copilot`. The message must still have a pending call to the tool. Some models put the explanation in a separate `commentary` event. The reader joins it only within the same API call, interaction and turn. If the reader cannot find the request, the tool runs.
 
 ### Persona
 
@@ -448,7 +448,7 @@ Check which files a session loads with `copilot instruction list` or `/instructi
 
 The persona never opens a message with its own name, as in 「ずんだもん、〜するのだ」 or 「ずんだもんが〜するのだ」, where the name reads as the user calling the persona. The instruction alone is not enough: once a progress message breaks it, the model copies the form into every progress message that follows. [files/copilot/hooks/persona-name.mjs](files/copilot/hooks/persona-name.mjs) checks the start of each message for the name followed by 「、」「が」「は」.
 
--   `preToolUse`, for every tool, reads the message that requested the tool and denies the call when the message opens with the name. The message is already on screen; the agent writes it again and calls the tool once more, and the denial in the context keeps the following messages from copying the form. The hook is handed no transcript path and no tool call id, so it reads `~/.copilot/session-state/<sessionId>/events.jsonl` and takes the last top-level message that still has a tool call without `tool.execution_complete`; the previous message, which the transcript may still hold when the hook starts, has none left.
+-   `preToolUse` checks the progress message before each tool call. It reads the same response as [Question context](#question-context). If the message starts with the name, the hook denies the call. The agent can then correct the message and retry the tool.
 -   `agentStop` blocks the reply that ended the turn in the same case, once per turn, like [Reply language](#reply-language).
 
 The persona comes from the directory that `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` points at, so `copilot-as` works too; when it points at no persona, the hook exits without output. The names of each persona live in `SELF_NAMES` in the hook; add them there with a new persona.
