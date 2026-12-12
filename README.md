@@ -290,7 +290,7 @@ The `brew` role installs Copilot CLI as the Homebrew cask `copilot-cli`. The pla
 
 ### Settings
 
-`~/.copilot/settings.json` is merged, not symlinked, because Copilot CLI rewrites the file atomically. The merge is one way: keys tracked in `files/copilot/settings.json` are restored on every run, and local-only keys such as the `hooks` block are preserved. To keep a local change everywhere, copy it into `files/copilot/settings.json`.
+`~/.copilot/settings.json` is merged, not symlinked, because Copilot CLI rewrites the file atomically. Each run restores the tracked keys in `files/copilot/settings.json`. It preserves local keys such as herdr's `SessionStart`, but replaces each tracked list of hooks. To keep a local change everywhere, copy it into `files/copilot/settings.json`.
 
 The playbook reports local-only keys after the Copilot tasks. Check by hand with:
 
@@ -381,6 +381,13 @@ Copilot CLI removes the form of `ask_user` once it is answered, so neither the q
 ### Work across turns
 
 [Personal instructions](files/copilot/copilot-instructions.md) keep the completion conditions and the next action in the session TODOs. After compaction, the agent checks the latest request and actual results before it resumes. At a stopping point, it reports who does what next if work remains. A recommendation does not authorize an external action.
+
+[handoff.mjs](files/copilot/hooks/handoff.mjs) checks two points:
+
+-   After `sql`, `postToolUse` adds a reminder when an `UPDATE todos` sets `status` to `done`. It also checks the first TODO query after a successful compaction in the same user turn. The hook reads the event log after compaction instead of saving a second, possibly stale TODO list before compaction.
+-   After the language check, `agentStop` can request one more reply. The last tool call, apart from `task_complete`, must be a successful SQL call. A completion update must mention pending delivery, such as `未送信`. The reply must report completion or pending delivery without a next action, a wait or a pause.
+
+These checks use common SQL forms and Japanese phrases, not a SQL parser or a decision about approval. They look back at most 1 MiB in the current turn. They do not change TODOs, send work or block a reply for an open backlog alone. The CLI can show the first reply before the correction.
 
 ### Reply language
 

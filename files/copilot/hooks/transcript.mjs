@@ -77,7 +77,7 @@ function* lines(path, limit) {
 
 export function* turnEvents(path, limit = MIB) {
     for (const line of lines(path, limit)) {
-        if (!/"(?:assistant\.message|user\.message|tool\.execution_complete)"/.test(line)) {
+        if (!/"(?:assistant\.message|user\.message|tool\.execution_complete|session\.compaction_complete)"/.test(line)) {
             continue;
         }
         let event;
@@ -115,7 +115,7 @@ function sameResponse(a, b) {
         && a.interactionId === b.interactionId && a.turnId === b.turnId;
 }
 
-function readPending(path, tool, denialMark) {
+function readPending(path, tool, callId, denialMark) {
     const completed = new Set();
     let request;
     let text = "";
@@ -128,7 +128,8 @@ function readPending(path, tool, denialMark) {
             collect = false;
         } else if (type === "assistant.message") {
             if (!request) {
-                if (!data.toolRequests?.some((r) => r.name === tool && !completed.has(r.toolCallId))) {
+                if (!data.toolRequests?.some((r) => r.name === tool && (!callId || callId === r.toolCallId)
+                    && !completed.has(r.toolCallId))) {
                     return undefined;
                 }
                 request = data;
@@ -155,7 +156,7 @@ export async function pendingMessage(input, tool, denialMark) {
     if (!path || !tool) {
         return undefined;
     }
-    return waitFor(() => readPending(path, tool, denialMark));
+    return waitFor(() => readPending(path, tool, input.toolCallId ?? input.tool_use_id, denialMark));
 }
 
 function millis(value) {

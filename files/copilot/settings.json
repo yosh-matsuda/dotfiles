@@ -25,6 +25,14 @@
         "type": "command"
       }
     ],
+    "postToolUse": [
+      {
+        "bash": "command -v node >/dev/null 2>&1 && node \"$HOME/.copilot/hooks/handoff.mjs\" || true",
+        "matcher": "sql",
+        "timeoutSec": 5,
+        "type": "command"
+      }
+    ],
     "preToolUse": [
       {
         "bash": "command -v node >/dev/null 2>&1 && node \"$HOME/.copilot/hooks/reply-language.mjs\" ask || true",

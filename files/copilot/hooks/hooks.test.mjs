@@ -112,3 +112,42 @@ test("check Japanese forms and final replies without blocking a rewrite", (t) =>
     assert.match(run("reply-language", "stop", [message("<ask_user>")])?.reason, /ask_user/);
     assert.equal(run("reply-language", "stop", [message(explanation), { ...message(english), agentId: "child" }]), undefined);
 });
+
+const query = "UPDATE todos SET status='done', description='実装を完了。GitLab へは未送信。' WHERE id='demo'";
+const sql = message("", { toolRequests: [{ name: "sql", toolCallId: "update", arguments: { query } }] });
+const success = { type: "tool.execution_complete", data: { toolCallId: "update", success: true } };
+
+test("remind after a completion update and the first TODO check after compaction", (t) => {
+    const run = fixture(t);
+    const compact = { type: "session.compaction_complete", data: { success: true } };
+    const post = (events, statement) => run("handoff", "", events, {
+        toolName: "sql", toolCallId: "read", toolArgs: { query: statement },
+    });
+    const read = "SELECT * FROM todos";
+    const current = message("", { toolRequests: [{ name: "sql", toolCallId: "read", arguments: { query: read } }] });
+    assert.match(post([sql], query)?.additionalContext, /完了条件/);
+    assert.match(post([compact, current], read)?.additionalContext, /圧縮/);
+    assert.equal(post([compact, sql, success, current], read), undefined);
+    assert.equal(post([compact, user, current], read), undefined);
+    assert.equal(post([compact], "SELECT 1"), undefined);
+    assert.equal(post([{ ...compact, data: { success: false } }], read), undefined);
+});
+
+test("catch a missing handoff after a local completion, not a backlog or an explicit pause", (t) => {
+    const run = fixture(t);
+    const complete = message("", { toolRequests: [{ name: "task_complete", toolCallId: "end" }] });
+    const report = "実装を完了したのだ。バックエンドはまだ未配備なのだ。配備後に評価するのだ。";
+    const stop = (events, text = report, fields = {}) =>
+        run("reply-language", "stop", [user, ...events, message(text)], { stopReason: "end_turn", ...fields });
+    assert.match(stop([sql, success, complete])?.reason, /次の行動/);
+    assert.equal(stop([sql, success], "実装は完了したのだ。")?.decision, "block");
+    assert.equal(stop([sql, success], report, { stop_hook_active: true }), undefined);
+    assert.equal(stop([sql, success], report, { stopReason: "cancelled" }), undefined);
+    assert.equal(stop([sql, success], report + "次はきみの承認が必要なのだ。"), undefined);
+    assert.equal(stop([sql, success], report + "配備は今回は保留なのだ。"), undefined);
+    assert.equal(stop([sql, success, user]), undefined);
+    assert.equal(stop([sql, success, call]), undefined);
+    assert.equal(stop([sql]), undefined);
+    assert.equal(stop([sql, { ...success, data: { ...success.data, result: { content: "0 row(s) updated." } } }]), undefined);
+    assert.equal(stop([], report), undefined);
+});

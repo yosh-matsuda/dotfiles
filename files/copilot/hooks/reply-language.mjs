@@ -1,5 +1,6 @@
 // Check the final reply (stop) or a question form (ask) for Japanese.
 import { finalReply, parse, runHook } from "./transcript.mjs";
+import { handoffCheck } from "./handoff.mjs";
 
 const MIN_LETTERS = 20;
 const MIN_KANA_RATIO = 0.15;
@@ -53,6 +54,7 @@ async function onStop(input) {
                 + "ツールは呼ばない。",
         };
     }
+    return handoffCheck(input, text);
 }
 
 function onAsk(input) {
