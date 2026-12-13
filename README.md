@@ -378,7 +378,7 @@ A tab opened with a name keeps that label; without a name, [Tab names](#tab-name
 
 ### Questions in the timeline
 
-Copilot CLI removes the form of `ask_user` once it is answered, so neither the question nor the answer stays on screen. The extension [files/copilot/extensions/ask-user-log/extension.mjs](files/copilot/extensions/ask-user-log/extension.mjs) writes both into the timeline with `session.log` after each answer: the message, then each field with all of its choices, the chosen ones marked `●` and the others `○`; a typed answer follows the list with `(free text)`, and a field without choices shows its value after its title. The log is saved in the session's `events.jsonl`, so `--resume` shows it again. A question that a `preToolUse` hook denied was never shown and is not logged. Questions answered before the extension loaded are not logged.
+Copilot CLI keeps the question and your answer in the `Asked user` row. Expand the row to see the full question and all the choices.
 
 ### Work across turns
 
