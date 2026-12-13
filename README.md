@@ -391,6 +391,14 @@ Copilot CLI removes the form of `ask_user` once it is answered, so neither the q
 
 These checks use common SQL forms and Japanese phrases, not a SQL parser or a decision about approval. They look back at most 1 MiB in the current turn. They do not change TODOs, send work or block a reply for an open backlog alone. The CLI can show the first reply before the correction.
 
+### Context advice
+
+After a long discussion, the [personal instructions](files/copilot/copilot-instructions.md) ask the agent to suggest `/new` for substantial, unrelated work. A brief detour or a task that needs earlier decisions stays in the conversation.
+
+On a new prompt or a TODO completion, [context-advice.mjs](files/copilot/hooks/context-advice.mjs) checks the last 16 main-agent calls within 4 MiB of the log. It looks for questions, delegation, edits or queries about TODOs or past sessions. It recognizes the standard input limits of Astra 6.3 and Opus 5.5. Usage must reach 60%, or reach 50% and grow by at least 8 percentage points over those calls.
+
+The hook passes counts and tool names to the agent. A recent mention of `/model` or `/new` in a reply suppresses the reminder, even beyond the 16 calls. The TODO check also skips recent reminders. The agent can suggest a larger window for the same model before a long step that needs details a summary could omit. Advice takes at most one sentence in a normal reply. It does not count as a handoff. Neither suggestion changes the session, blocks work or requests another reply.
+
 ### Reply language
 
 [files/copilot/hooks/reply-language.mjs](files/copilot/hooks/reply-language.mjs) keeps the messages addressed to the user in Japanese. The instruction in `copilot-instructions.md` alone is not enough: after a context compaction the summary is in English, and the reply that follows English progress messages often turns English too. Progress messages between tool calls are left alone on purpose.

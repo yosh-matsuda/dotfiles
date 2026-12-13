@@ -75,9 +75,9 @@ function* lines(path, limit) {
     }
 }
 
-export function* turnEvents(path, limit = MIB) {
+export function* mainEvents(path, types, limit) {
     for (const line of lines(path, limit)) {
-        if (!/"(?:assistant\.message|user\.message|tool\.execution_complete|session\.compaction_complete)"/.test(line)) {
+        if (!types.test(line)) {
             continue;
         }
         let event;
@@ -90,6 +90,13 @@ export function* turnEvents(path, limit = MIB) {
         if (event.agentId || event.data?.parentToolCallId) {
             continue;
         }
+        yield event;
+    }
+}
+
+export function* turnEvents(path, limit = MIB) {
+    const types = /"(?:assistant\.message|user\.message|tool\.execution_complete|session\.compaction_complete)"/;
+    for (const event of mainEvents(path, types, limit)) {
         if (event.type === "user.message") {
             return;
         }

@@ -1,5 +1,6 @@
 // Remind the agent about outstanding work after SQL and before a final reply.
 import { parse, runHook, sessionLog, turnEvents } from "./transcript.mjs";
+import { contextAdvice, mentionsContextCommand } from "./context-advice.mjs";
 
 const DONE = /\bupdate\s+todos\s+set\b[^;]*?\bstatus\s*=\s*['"]done['"]/i;
 const OPEN = /未(?:送信|配備|反映|公開|提出|デプロイ|push)|(?:送信|配備|反映|公開|提出|デプロイ|push)(?:は|を)?(?:まだ)?していな/i;
@@ -43,16 +44,28 @@ export function todoReminder(input) {
     if (!resumed && !DONE.test(query)) {
         return;
     }
+    let advice;
+    if (!resumed) {
+        try {
+            advice = contextAdvice(input);
+        } catch (error) {
+            if (error.code !== "ENOENT") {
+                console.error(`context-advice.mjs: ${error.code ?? error.name}`);
+            }
+        }
+    }
     return {
         additionalContext: (resumed ? "圧縮前後の依頼と実行結果を照合し、済んだ操作を繰り返さない。" : "")
             + "今回の完了条件を確認する。承認済みの工程は続け、判断が必要なら ask_user で確認する。"
-            + "離席中や保留の指示がある場合はその指示を守る。残作業があれば、報告に次の操作と担当を含める。",
+            + "離席中や保留の指示がある場合はその指示を守る。残作業があれば、報告に次の操作と担当を含める。"
+            + (advice ? "\n" + advice.additionalContext : ""),
     };
 }
 
 // Require two signals from this turn. A backlog or an undeployed change alone proves nothing.
 export function handoffCheck(input, text) {
-    if (HOLD.test(text) || NEXT.test(text)
+    const work = text.split(/[。！？\n]/).filter((s) => !mentionsContextCommand(s)).join("\n");
+    if (HOLD.test(work) || NEXT.test(work)
         || !(OPEN.test(text) || /完了|終わった|実装済み|修正済み/.test(text))) {
         return;
     }

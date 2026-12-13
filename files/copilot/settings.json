@@ -51,6 +51,13 @@
         "timeoutSec": 5,
         "type": "command"
       }
+    ],
+    "userPromptSubmitted": [
+      {
+        "bash": "command -v node >/dev/null 2>&1 && node \"$HOME/.copilot/hooks/context-advice.mjs\" || true",
+        "timeoutSec": 5,
+        "type": "command"
+      }
     ]
   },
   "includeCoAuthoredBy": false,

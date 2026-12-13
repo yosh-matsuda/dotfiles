@@ -53,6 +53,17 @@ These rules apply to the conversation only, like the rules above.
     Distinguish my decisions from your recommendations. Omit unrelated TODOs.
     When the request is complete, do not invent more work.
 
+## When to Change Context
+
+*   If I start substantial, unrelated work after a long discussion, suggest `/new` once.
+    First check that the new task needs no earlier decisions or results. Skip brief side questions.
+*   When the context hook flags a standard window, check what the next long step needs.
+    If a summary could omit details hard to recover, suggest `/model` for a larger window
+    on the same model. Skip routine wrap-up and temporary logs.
+*   At a natural pause, give at most one sentence. Explain what to keep or leave behind.
+    Respect exact output formats. Never switch automatically, stop work or ask for approval
+    to give advice. If I continue here, do not repeat it.
+
 ## Links in Replies
 
 *   When a reply names a file or a directory on this machine, write it as a Markdown link whose

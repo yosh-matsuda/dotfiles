@@ -134,6 +134,88 @@ const query = "UPDATE todos SET status='done', description='実装を完了。Gi
 const sql = message("", { toolRequests: [{ name: "sql", toolCallId: "update", arguments: { query } }] });
 const success = { type: "tool.execution_complete", data: { toolCallId: "update", success: true } };
 
+function usage(inputTokens, maxPromptTokens = 272000, model = "gpt-6.3-astra", sourceSessionId = "test") {
+    return {
+        type: "session.usage_record",
+        data: { usage: { inputTokens, maxPromptTokens, model,
+            interactionType: "conversation-agent", accounting: { sourceSessionId } } },
+    };
+}
+
+const review = { type: "tool.execution_start", data: { toolName: "task" } };
+
+test("consider growth and recent work, not high usage alone", (t) => {
+    const run = fixture(t);
+    const check = (...events) => run("context-advice", "", events);
+    assert.equal(check(usage(210000)), undefined);
+    assert.equal(check(usage(100000), review, usage(135999)), undefined);
+    assert.equal(check(usage(130000), review, usage(140000)), undefined);
+    const advice = check(usage(100000), review, user, usage(140000));
+    assert.deepEqual(Object.keys(advice), ["additionalContext"]);
+    assert.match(advice.additionalContext, /140000\/272000.*40000.*task.*\/model/);
+    assert.match(check(usage(120000, 200000, "claude-opus-5.5"), review).additionalContext, /\/model/);
+    assert.equal(check(review, ...Array(16).fill(usage(210000))), undefined);
+    assert.equal(check(usage(210000), { ...review, agentId: "child" }), undefined);
+    assert.equal(run("context-advice", "", [usage(210000), review], { agentId: "child" }), undefined);
+});
+
+test("do not reuse stale measurements or repeat recent advice", (t) => {
+    const run = fixture(t);
+    const events = [usage(175000), review];
+    const advice = run("context-advice", "", events);
+    for (const boundary of [
+        usage(600000, 922000), usage(700000, 952000, "claude-opus-5.5"),
+        usage(180000, 272000, "other"), usage(180000, 272000, "gpt-6.3-astra", "fork"),
+        { type: "session.model_change", data: { contextTier: "long_context" } },
+        { type: "session.resume", data: { selectedModel: "claude-opus-5.5" } },
+        { type: "session.compaction_start", data: {} },
+        { type: "session.compaction_complete", data: { success: true } },
+        { type: "session.truncation", data: {} },
+        { type: "session.context_cleared", data: {} },
+        message("次は /model で長文枠を選べるのだ。"),
+        message("次は /model で長文枠を選べるのだ。", { toolRequests: [request] }),
+    ]) {
+        assert.equal(run("context-advice", "", [...events, boundary]), undefined);
+    }
+    const notAdvice = [message("結果は [zip](/dir/model-benchmark.zip) と https://example.org/models にあるのだ。"),
+        { type: "hook.end", data: { output: advice } }, user];
+    assert.match(run("context-advice", "", [...events, ...notAdvice]).additionalContext, /\/model/);
+});
+
+test("keep earlier advice separate from the recent growth sample", (t) => {
+    const run = fixture(t);
+    const earlier = message("次は `/model` で長文枠を選べるのだ。");
+    const recent = [...Array(17).fill(usage(170000)), review];
+    assert.equal(run("context-advice", "", [earlier, ...recent]), undefined);
+    const reset = { type: "session.context_cleared", data: {} };
+    assert.match(run("context-advice", "", [earlier, reset, ...recent]).additionalContext, /\/model/);
+});
+
+test("cancelled compaction keeps the window, but pending compaction does not prompt", (t) => {
+    const run = fixture(t);
+    const attempt = { compactionAttemptId: "first" };
+    const start = { type: "session.compaction_start", data: attempt };
+    const cancelled = { type: "session.compaction_complete", data: { ...attempt, success: false } };
+    const before = [usage(175000), review, start];
+    assert.match(run("context-advice", "", [...before, cancelled]).additionalContext, /\/model/);
+    assert.equal(run("context-advice", "", [...before, usage(190000), review]), undefined);
+});
+
+test("add advice at a TODO transition without replacing the handoff", (t) => {
+    const run = fixture(t);
+    const events = [user, usage(175000), { type: "tool.execution_start", data: {
+        toolName: "sql", arguments: { query },
+    } }];
+    const done = { toolName: "sql", toolArgs: { query } };
+    const result = run("handoff", "", events, done);
+    assert.match(result.additionalContext, /完了条件.*\n.*TODO.*\/model/);
+    assert.doesNotMatch(result.additionalContext, /GitLab/);
+    const previous = { type: "hook.end", data: { output: result } };
+    assert.doesNotMatch(run("handoff", "", [...events, previous], done).additionalContext, /\/model/);
+    const unrelated = { type: "hook.end", data: { output: { additionalContext: {} } } };
+    assert.match(run("handoff", "", [...events, unrelated], done).additionalContext, /完了条件/);
+});
+
 test("remind after a completion update and the first TODO check after compaction", (t) => {
     const run = fixture(t);
     const compact = { type: "session.compaction_complete", data: { success: true } };
@@ -163,6 +245,10 @@ test("catch a missing handoff after a local completion, not a backlog or an expl
     const stop = (events, text = report, fields = {}) =>
         run("reply-language", "stop", [user, ...events, message(text)], { stopReason: "end_turn", ...fields });
     assert.match(stop([sql, success, complete])?.reason, /次の行動/);
+    for (const tip of ["次は `/model` で長文枠を選べるのだ。", "別件には /new がおすすめなのだ。"]) {
+        assert.equal(stop([sql, success], report + tip)?.decision, "block");
+        assert.equal(stop([sql, success], report + "次はきみの承認が必要なのだ。" + tip), undefined);
+    }
     assert.equal(stop([sql, success], "実装は完了したのだ。")?.decision, "block");
     assert.equal(stop([sql, success], report, { stop_hook_active: true }), undefined);
     assert.equal(stop([sql, success], report, { stopReason: "cancelled" }), undefined);
