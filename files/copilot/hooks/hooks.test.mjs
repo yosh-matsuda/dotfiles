@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { lacksExplanation } from "./ask-user-context.mjs";
 import { finalReply } from "./transcript.mjs";
@@ -22,11 +23,16 @@ function message(content, data = {}) {
     };
 }
 
-function fixture(t) {
+function fixture(t, setup) {
     const root = mkdtempSync(join(tmpdir(), "copilot-hooks-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const dir = join(root, "session-state", "test");
     mkdirSync(dir, { recursive: true });
+    if (setup) {
+        const db = new DatabaseSync(join(dir, "session.db"));
+        db.exec(setup);
+        db.close();
+    }
     const transcriptPath = join(dir, "events.jsonl");
     return (name, mode, events, fields = {}) => {
         writeFileSync(transcriptPath, events.map((e) => JSON.stringify(e)).join("\n") + "\n");
@@ -159,6 +165,38 @@ test("consider growth and recent work, not high usage alone", (t) => {
     assert.equal(run("context-advice", "", [usage(210000), review], { agentId: "child" }), undefined);
 });
 
+test("check for a new topic on human prompts even in a long window, independently of expansion", (t) => {
+    const run = fixture(t);
+    const check = (...events) => run("context-advice", "", events, { prompt: "別件を調べたい" })?.additionalContext;
+    assert.equal(check(usage(100000)), undefined);
+    const long = check(usage(310000, 922000), review);
+    assert.match(long, /\/new/);
+    assert.doesNotMatch(long, /\/model/);
+    const high = [usage(188431), review];
+    assert.match(check(...high), /\/model.*\n.*\/new/);
+    const expanded = check(...high, message("長文枠は /model で選べるのだ。"));
+    assert.match(expanded, /\/new/);
+    assert.doesNotMatch(expanded, /\/model/);
+    const separate = check(...high, message("別件は /new で始めるのだ。"));
+    assert.match(separate, /\/model/);
+    assert.doesNotMatch(separate, /\/new/);
+});
+
+test("skip background notifications and their TODO updates, but keep the handoff", (t) => {
+    const run = fixture(t);
+    const prompt = "<system_notification>\nAgent finished\n</system_notification>";
+    const recent = [usage(190000), review];
+    assert.equal(run("context-advice", "", recent, { prompt }), undefined);
+    const notice = { type: "hook.start", data: { hookType: "userPromptSubmitted", input: { prompt } } };
+    const done = { toolName: "sql", toolArgs: { query } };
+    const events = [user, ...recent, notice];
+    const result = run("handoff", "", events, done).additionalContext;
+    assert.match(result, /完了条件/);
+    assert.doesNotMatch(result, /\/model|\/new/);
+    assert.doesNotMatch(run("handoff", "", recent, done).additionalContext, /\/model|\/new/);
+    assert.match(run("handoff", "", [...events, user], done).additionalContext, /\/model/);
+});
+
 test("do not reuse stale measurements or repeat recent advice", (t) => {
     const run = fixture(t);
     const events = [usage(175000), review];
@@ -259,6 +297,42 @@ test("catch a missing handoff after a local completion, not a backlog or an expl
     assert.equal(stop([sql]), undefined);
     assert.equal(stop([sql, { ...success, data: { ...success.data, result: { content: "0 row(s) updated." } } }]), undefined);
     assert.equal(stop([], report), undefined);
+});
+
+test("recognize pending publication in an English completion even after a TODO read", (t) => {
+    const run = fixture(t);
+    const update = "UPDATE todos SET status='done',description='Not pushed; publication requires approval.' WHERE id='demo'";
+    const request = (id, query) => message("", { toolRequests: [{ name: "sql", toolCallId: id, arguments: { query } }] });
+    const events = [user, request("update", update), success, request("read", "SELECT * FROM todos"),
+        { type: "tool.execution_complete", data: { toolCallId: "read", success: true } }];
+    const report = "実装とレビューが完了したのだ。MR はまだ公開していないのだ。";
+    assert.equal(run("reply-language", "stop", [...events, message(report)])?.decision, "block");
+    const approval = "公開はきみの承認待ちなのだ。承認後にボクが送信するのだ。";
+    assert.equal(run("reply-language", "stop", [...events, message(report + approval)]), undefined);
+});
+
+test("only a directly dependent, outstanding approval warrants another reply", (t) => {
+    const run = fixture(t, `
+        CREATE TABLE todos (id TEXT PRIMARY KEY, status TEXT, description TEXT);
+        CREATE TABLE todo_deps (todo_id TEXT, depends_on TEXT);
+        INSERT INTO todos VALUES ('check','done',NULL), ('plan','done',NULL), ('other','done',NULL),
+            ('release','blocked','適用と push は未承認。'), ('old','done','未承認。'), ('review','pending',NULL);
+        INSERT INTO todo_deps VALUES ('release','check'), ('old','plan'), ('review','plan');
+    `);
+    const stop = (ids, text) => {
+        const query = `UPDATE todos SET status='done' WHERE id IN (${ids})`;
+        const update = message("", { toolRequests: [{ name: "sql", toolCallId: "update", arguments: { query } }] });
+        return run("reply-language", "stop", [user, update, success, message(text)]);
+    };
+    const report = "表示名を統一したのだ。実機にはまだ適用していないのだ。";
+    assert.equal(stop("'plan','check'", report)?.decision, "block");
+    assert.equal(stop("'plan'", report), undefined);
+    assert.equal(stop("'other'", report), undefined);
+    assert.equal(stop("'check'", report + "今回は保留なのだ。"), undefined);
+    const result = run("handoff", "", [user], {
+        toolName: "sql", toolArgs: { query: "UPDATE todos SET status='done' WHERE id='check'" },
+    });
+    assert.match(result.additionalContext, /未完了.*承認待ち/);
 });
 
 test("notify only the current main reply through a private socket", async (t) => {

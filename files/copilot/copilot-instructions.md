@@ -49,18 +49,21 @@ These rules apply to the conversation only, like the rules above.
     decision, explain it and use `ask_user`. If I asked you to pause or cannot answer now,
     record the decision you need. Do not infer approval.
 *   At a stopping point, say what finished. If related work remains, name the next concrete action
-    and who takes it. If you are waiting, say what for and what happens afterwards.
-    Distinguish my decisions from your recommendations. Omit unrelated TODOs.
-    When the request is complete, do not invent more work.
+    and who takes it. Check the TODOs that depend on the completed work. If approval is pending,
+    say what I need to approve and what you will do afterwards. A status like "not pushed" alone
+    does not tell me what to do.
+*   When the request is complete, recommend the single most useful follow-up if the results give
+    a concrete reason for it. Label it as your recommendation, not an agreed action. Do not act on
+    it without approval, invent work, list unrelated TODOs, or add a generic offer of help.
 
 ## When to Change Context
 
 *   If I start substantial, unrelated work after a long discussion, suggest `/new` once.
     First check that the new task needs no earlier decisions or results. Skip brief side questions.
-*   When the context hook flags a standard window, check what the next long step needs.
-    If a summary could omit details hard to recover, suggest `/model` for a larger window
-    on the same model. Skip routine wrap-up and temporary logs.
-*   At a natural pause, give at most one sentence. Explain what to keep or leave behind.
+*   When the hook flags a standard window and the work continues, suggest `/model` once for a
+    larger window on the same model. Skip short checks and routine wrap-up.
+*   Give the advice in the first progress update or reply, before a long step. Use at most one
+    sentence for one command. Explain what to keep or leave behind.
     Respect exact output formats. Never switch automatically, stop work or ask for approval
     to give advice. If I continue here, do not repeat it.
 

@@ -382,22 +382,22 @@ Copilot CLI keeps the question and your answer in the `Asked user` row. Expand t
 
 ### Work across turns
 
-[Personal instructions](files/copilot/copilot-instructions.md) keep the completion conditions and the next action in the session TODOs. After compaction, the agent checks the latest request and actual results before it resumes. At a stopping point, it reports who does what next if work remains. A recommendation does not authorize an external action.
+[Personal instructions](files/copilot/copilot-instructions.md) keep the completion conditions and the next action in the session TODOs. After compaction, the agent checks the latest request and actual results before it resumes. At a stopping point, it reports who does what next, including any approval needed. When the work is complete, it can recommend one follow-up if the results give a concrete reason. A recommendation does not authorize an action.
 
 [handoff.mjs](files/copilot/hooks/handoff.mjs) checks two points:
 
--   After `sql`, `postToolUse` adds a reminder when an `UPDATE todos` sets `status` to `done`. It also checks the first TODO query after a successful compaction in the same user turn. The hook reads the event log after compaction instead of saving a second, possibly stale TODO list before compaction.
--   After the language check, `agentStop` can request one more reply. The last tool call, apart from `task_complete`, must be a successful SQL call. A completion update must mention pending delivery, such as `未送信`. The reply must report completion or pending delivery without a next action, a wait or a pause.
+-   After `sql`, `postToolUse` adds a reminder when an `UPDATE todos` sets `status` to `done`. It also checks the first TODO query after a successful compaction in the same user turn. For a completion with literal IDs (`WHERE id = ...` or `WHERE id IN (...)`), the hook reads `session.db` in read-only mode with `node:sqlite`. It follows `todo_deps` to unfinished tasks that directly depend on those IDs. It never runs SQL from the transcript.
+-   After the language check, `agentStop` can request one more reply. The last tool call, apart from `task_complete` and simple SQL reads, must be a successful completion update. The update must mention pending delivery or approval, or a dependent task must mention outstanding approval. The reply must report completion or pending delivery without a next action, a wait or a pause.
 
-These checks use common SQL forms and Japanese phrases, not a SQL parser or a decision about approval. They look back at most 1 MiB in the current turn. They do not change TODOs, send work or block a reply for an open backlog alone. The CLI can show the first reply before the correction.
+These checks recognize common SQL forms and Japanese or English TODO notes, not arbitrary SQL or proof of approval. They look back at most 1 MiB in the current turn. Without a readable database or `node:sqlite`, they still check the completion update itself. They do not change TODOs, send work or block a reply for an open backlog alone. The CLI can show the first reply before the correction.
 
 ### Context advice
 
-After a long discussion, the [personal instructions](files/copilot/copilot-instructions.md) ask the agent to suggest `/new` for substantial, unrelated work. A brief detour or a task that needs earlier decisions stays in the conversation.
+On a user prompt, [context-advice.mjs](files/copilot/hooks/context-advice.mjs) asks the agent to consider `/new` once the input reaches half the model's standard window, even when using a larger window. The [personal instructions](files/copilot/copilot-instructions.md) limit this suggestion to substantial, unrelated work. A brief detour or a task that needs earlier decisions stays in the conversation.
 
-On a new prompt or a TODO completion, [context-advice.mjs](files/copilot/hooks/context-advice.mjs) checks the last 16 main-agent calls within 4 MiB of the log. It looks for questions, delegation, edits or queries about TODOs or past sessions. It recognizes the standard input limits of Astra 6.3 and Opus 5.5. Usage must reach 60%, or reach 50% and grow by at least 8 percentage points over those calls.
+On a user prompt or a TODO completion, the hook also checks whether to suggest `/model` for a larger window on the same model. It looks for questions, delegation, edits or queries about TODOs or past sessions in the last 16 main-agent calls within 4 MiB of the log. Usage of the standard Astra 6.3 or Opus 5.5 window must reach 60%, or reach 50% and grow by at least 8 percentage points over those calls. Background notifications do not prompt advice. A TODO completion needs a user message within the same log window since the last context boundary.
 
-The hook passes counts and tool names to the agent. A recent mention of `/model` or `/new` in a reply suppresses the reminder, even beyond the 16 calls. The TODO check also skips recent reminders. The agent can suggest a larger window for the same model before a long step that needs details a summary could omit. Advice takes at most one sentence in a normal reply. It does not count as a handoff. Neither suggestion changes the session, blocks work or requests another reply.
+The hook passes guidance to the model, not a notification to the screen. For continuing work, it asks for the suggestion in the first progress update or reply, before a long step. Short checks and wrap-up do not need one. A recent mention of either command suppresses that command's reminder, even beyond the 16 calls. The TODO check also skips recent expansion reminders. Advice takes at most one sentence and does not count as a handoff. Neither suggestion changes the session, blocks work or requests another reply.
 
 ### Reply language
 

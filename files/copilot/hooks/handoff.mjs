@@ -1,11 +1,66 @@
 // Remind the agent about outstanding work after SQL and before a final reply.
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { parse, runHook, sessionLog, turnEvents } from "./transcript.mjs";
 import { contextAdvice, mentionsContextCommand } from "./context-advice.mjs";
 
 const DONE = /\bupdate\s+todos\s+set\b[^;]*?\bstatus\s*=\s*['"]done['"]/i;
-const OPEN = /未(?:送信|配備|反映|公開|提出|デプロイ|push)|(?:送信|配備|反映|公開|提出|デプロイ|push)(?:は|を)?(?:まだ)?していな/i;
+const OPEN = /未\s*(?:送信|配備|反映|公開|提出|適用|デプロイ|push)|(?:送信|配備|反映|公開|提出|適用|デプロイ|push)(?:は|を)?(?:まだ)?していな|\bnot (?:yet )?(?:pushed|deployed|published|sent|submitted)\b/i;
+const APPROVAL = /未承認|承認(?:待ち|が必要|を要)|\b(?:requires?|needs?|awaiting|pending) (?:user )?approval\b/i;
 const HOLD = /保留|見送|対象外|不要|後回し|ここまで|今回は(?:行わ|し)ない|指示どおり|依頼どおり|離席|中断/;
-const NEXT = /次(?:は|に|の一手|の作業|の手順|のステップ|の工程|の操作|[：:])|承認(?:待ち|後|が必要)|確認待ち|判断が必要|待ってい|再開|おすすめ|推奨/;
+const NEXT = /次(?:は|に|の一手|の作業|の手順|のステップ|の工程|の操作|[：:])|承認(?:待ち|後|が必要|を待|したら)|確認待ち|判断が必要|待ってい|再開|おすすめ|推奨|してほしい|してください/;
+
+// Only follow dependencies from IDs explicitly completed by this call. Never execute logged SQL.
+function dependentTodos(input, updates) {
+    const path = sessionLog(input);
+    if (!path) {
+        return [];
+    }
+    const file = join(dirname(path), "session.db");
+    if (!existsSync(file)) {
+        return [];
+    }
+    const ids = new Set();
+    for (const update of updates) {
+        const where = update.match(/\bwhere\s+id\s*(?:=\s*['"][\w.-]+['"]|in\s*\([^)]+\))/i);
+        for (const [, id] of (where?.[0] ?? "").matchAll(/['"]([\w.-]+)['"]/g)) {
+            ids.add(id);
+        }
+    }
+    if (!ids.size) {
+        return [];
+    }
+    let db;
+    try {
+        const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+        db = new DatabaseSync(file, { readOnly: true });
+        const dependents = db.prepare(`
+            SELECT t.description FROM todo_deps d
+            JOIN todos t ON t.id = d.todo_id
+            JOIN todos done ON done.id = d.depends_on
+            WHERE done.id = ? AND done.status = 'done' AND t.status != 'done'
+        `);
+        return [...ids].flatMap((id) => dependents.all(id));
+    } catch (error) {
+        console.error(`handoff.mjs: ${error.code ?? error.name}`);
+        return [];
+    } finally {
+        db?.close();
+    }
+}
+
+function followUp(input, query) {
+    // A completion note may contain a semicolon inside a quoted value.
+    const updates = query.match(/(?:'[^']*'|"[^"]*"|[^;'"])+/g)?.filter((s) => DONE.test(s)) ?? [];
+    const related = dependentTodos(input, updates);
+    const approval = [...updates, ...related.map((row) => row.description)]
+        .some((s) => APPROVAL.test(s) && !HOLD.test(s));
+    return {
+        remaining: related.length > 0,
+        approval,
+        delivery: approval || updates.some((s) => OPEN.test(s) && !HOLD.test(s)),
+    };
+}
 
 function afterCompaction(path, callId) {
     if (!path) {
@@ -41,9 +96,11 @@ export function todoReminder(input) {
             throw error;
         }
     }
-    if (!resumed && !DONE.test(query)) {
+    const done = DONE.test(query);
+    if (!resumed && !done) {
         return;
     }
+    const state = done ? followUp(input, query) : undefined;
     let advice;
     if (!resumed) {
         try {
@@ -56,8 +113,12 @@ export function todoReminder(input) {
     }
     return {
         additionalContext: (resumed ? "圧縮前後の依頼と実行結果を照合し、済んだ操作を繰り返さない。" : "")
+            + (state?.remaining ? "完了したTODOに依存する未完了の作業がある。" : "")
+            + (state?.approval ? "承認待ちの記録がある。何を誰が承認し、その後誰が何をするか明示する。" : "")
             + "今回の完了条件を確認する。承認済みの工程は続け、判断が必要なら ask_user で確認する。"
-            + "離席中や保留の指示がある場合はその指示を守る。残作業があれば、報告に次の操作と担当を含める。"
+            + "離席や保留を守る。関連する残作業は、次に誰が何をするかを報告する。"
+            + "完了後も、今回の結果から具体的な改善を勧められるなら、最も有益な1件と理由を提案として添える。"
+            + "提案を承認とみなさず、無理に作業を作らない。"
             + (advice ? "\n" + advice.additionalContext : ""),
     };
 }
@@ -87,13 +148,17 @@ export function handoffCheck(input, text) {
             return;
         }
         const query = parse(tool.arguments)?.query ?? "";
-        if (!query.split(";").some((s) => DONE.test(s) && OPEN.test(s) && !HOLD.test(s))) {
+        if (/^\s*select\b[^;]*;?\s*$/i.test(query)) {
+            continue;
+        }
+        if (!DONE.test(query) || !followUp(input, query).delivery) {
             return;
         }
         return {
             decision: "block",
-            reason: "完了の記録に未実施の操作がある。次の行動を伝え忘れていないか確認する。"
+            reason: "完了の記録か関連TODOに未実施の操作がある。次の行動を伝え忘れていないか確認する。"
                 + "直近の依頼と完了条件を確認する。残作業があれば次に誰が何をするか、保留ならその理由を伝える。"
+                + "承認待ちなら何を誰が承認し、その後誰が何をするかを伝える。"
                 + "承認を推測しない。この確認だけを根拠に外部操作を行わない。離席や中断の指示を守る。",
         };
     }

@@ -1,19 +1,24 @@
 import { mainEvents, runHook, sessionLog } from "./transcript.mjs";
 
 const STANDARD = new Map([["gpt-6.3-astra", 272000], ["claude-opus-5.5", 200000]]);
-const TYPES = /"(?:session\.(?:usage_record|compaction_start|compaction_complete|truncation|context_cleared|model_change|resume|start)|assistant\.message|tool\.execution_start|hook\.end)"/;
+const TYPES = /"(?:session\.(?:usage_record|compaction_start|compaction_complete|truncation|context_cleared|model_change|resume|start)|assistant\.message|user\.message|tool\.execution_start|hook\.end|userPromptSubmitted)"/;
 const WORK = new Set(["ask_user", "task", "read_agent", "apply_patch", "edit", "session_store_sql"]);
 const PREFIX = "直近の標準枠での入力は ";
 const SAMPLE = 16;
+const NOTIFICATION = /^\s*<system_notification>/;
+const MODEL = /(?<![\w./-])\/model(?![\w./-])/;
+const NEW = /(?<![\w./-])\/new(?![\w./-])/;
 
 export function mentionsContextCommand(text) {
-    return typeof text === "string" && /(?<![\w./-])\/(?:model|new)(?![\w./-])/.test(text);
+    return typeof text === "string" && (MODEL.test(text) || NEW.test(text));
 }
 
-function evidence(path, sessionId, afterTool) {
+function adviceForSession(path, sessionId, afterTool, checkTopic) {
     let latest;
     let oldest;
     let calls = 0;
+    let needsUser = afterTool;
+    let checkWindow = true;
     const tools = new Set();
     const failed = new Set();
     for (const { type, data } of mainEvents(path, TYPES, 4 * 1024 * 1024)) {
@@ -30,11 +35,24 @@ function evidence(path, sessionId, afterTool) {
         if (type === "session.compaction_start" && !failed.has(data.compactionAttemptId)) {
             return;
         }
-        if (type === "session.resume" && (!latest || data.selectedModel !== latest.model
-            || data.contextTier === "long_context")) {
+        if (type === "session.resume" && (!latest || data.selectedModel !== latest.model)) {
             break;
         }
-        if (type === "assistant.message" && mentionsContextCommand(data.content)) {
+        if (type === "session.resume" && data.contextTier === "long_context") {
+            checkWindow = false;
+        }
+        if (type === "user.message") {
+            needsUser = false;
+        }
+        if (needsUser && type === "hook.start" && data.hookType === "userPromptSubmitted"
+            && NOTIFICATION.test(data.input?.prompt)) {
+            return;
+        }
+        if (type === "assistant.message") {
+            checkWindow &&= !MODEL.test(data.content);
+            checkTopic &&= !NEW.test(data.content);
+        }
+        if (!checkWindow && !checkTopic) {
             return;
         }
         if (calls === SAMPLE) {
@@ -56,43 +74,54 @@ function evidence(path, sessionId, afterTool) {
         }
         const u = data.usage;
         if (u.accounting?.sourceSessionId !== sessionId || !Number.isSafeInteger(u.inputTokens)
-            || !STANDARD.has(u.model) || STANDARD.get(u.model) !== u.maxPromptTokens
+            || !STANDARD.has(u.model) || !Number.isSafeInteger(u.maxPromptTokens)
+            || u.maxPromptTokens < STANDARD.get(u.model)
             || u.inputTokens < 0 || u.inputTokens > u.maxPromptTokens || (latest && u.model !== latest.model)) {
             break;
         }
         latest ??= u;
-        if (latest.inputTokens < latest.maxPromptTokens * 0.5) {
+        if (latest.inputTokens < STANDARD.get(latest.model) * 0.5) {
             return;
         }
+        checkWindow &&= u.maxPromptTokens === STANDARD.get(u.model);
         oldest = u.inputTokens;
-        if (++calls === SAMPLE && !tools.size) {
-            return;
-        }
+        calls++;
     }
-    if (!latest || !tools.size) {
+    // A background turn can reuse the previous user message ID. Don't guess beyond the log window.
+    if (!latest || needsUser) {
         return;
     }
     const { inputTokens, maxPromptTokens } = latest;
     const growth = inputTokens - oldest;
-    if (inputTokens < maxPromptTokens * 0.6 && growth < maxPromptTokens * 0.08) {
-        return;
+    const advice = [];
+    if (checkWindow && tools.size && (inputTokens >= maxPromptTokens * 0.6 || growth >= maxPromptTokens * 0.08)) {
+        advice.push(`${PREFIX}${inputTokens}/${maxPromptTokens} トークン。`
+            + `直近 ${calls} 回の入力の増減は ${growth} トークン。作業：${[...tools].join(", ")}。`
+            + "同じ作業を続けるなら、最初の進捗報告か回答で、圧縮前に残したい情報を挙げて"
+            + "同じモデルの長文枠（/model）を一度勧める。短い確認や仕上げだけなら省く。");
     }
-    return `${PREFIX}${inputTokens}/${maxPromptTokens} トークン。`
-        + `直近 ${calls} 回の入力の増減は ${growth} トークン。作業：${[...tools].join(", ")}。`;
+    if (checkTopic) {
+        advice.push("長い会話の後なので、今回の依頼が以前の判断や結果を必要とするか確認する。"
+            + "独立した別件を本格的に始めるなら、引き継がずに済む内容を挙げて /new を一度勧める。短い寄り道では省く。");
+    }
+    if (advice.length) {
+        return advice.join("\n") + "助言は一つ、理由を含めて1文。形式指定や提案済みの場合は省く。作業を止めず、自動変更もしない。";
+    }
 }
 
 export function contextAdvice(input) {
+    if (NOTIFICATION.test(input.prompt)) {
+        return;
+    }
     const path = sessionLog(input);
     if (!path) {
         return;
     }
-    const facts = evidence(path, input.sessionId ?? input.session_id, (input.toolName ?? input.tool_name) === "sql");
-    if (facts) {
-        return {
-            additionalContext: facts + "次の工程が長く、要約で失うと復元が難しい情報を使う場合だけ、"
-                + "区切りで同じモデルの長文枠（/model）を勧める。理由も含めて 1 文にする。"
-                + "別件、短い作業、形式指定、提案済みの場合は省く。作業を止めず、自動変更もしない。",
-        };
+    const afterTool = (input.toolName ?? input.tool_name) === "sql";
+    const checkTopic = !afterTool && Boolean(input.prompt?.trim());
+    const advice = adviceForSession(path, input.sessionId ?? input.session_id, afterTool, checkTopic);
+    if (advice) {
+        return { additionalContext: advice };
     }
 }
 
