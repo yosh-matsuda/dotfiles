@@ -3,14 +3,33 @@ import { mainEvents, runHook, sessionLog } from "./transcript.mjs";
 const STANDARD = new Map([["gpt-6.3-astra", 272000], ["claude-opus-5.5", 200000]]);
 const TYPES = /"(?:session\.(?:usage_record|compaction_start|compaction_complete|truncation|context_cleared|model_change|resume|start)|assistant\.message|user\.message|tool\.execution_start|hook\.end|userPromptSubmitted)"/;
 const WORK = new Set(["ask_user", "task", "read_agent", "apply_patch", "edit", "session_store_sql"]);
-const PREFIX = "直近の標準枠での入力は ";
+const PREFIX = "同じ作業がまだ続く場合だけ、";
 const SAMPLE = 16;
 const NOTIFICATION = /^\s*<system_notification>/;
+const COMPACT = /(?<![\w./-])\/compact(?![\w./-])/;
 const MODEL = /(?<![\w./-])\/model(?![\w./-])/;
 const NEW = /(?<![\w./-])\/new(?![\w./-])/;
 
 export function mentionsContextCommand(text) {
-    return typeof text === "string" && (MODEL.test(text) || NEW.test(text));
+    return typeof text === "string" && (COMPACT.test(text) || MODEL.test(text) || NEW.test(text));
+}
+
+function windowAdvice({ model, inputTokens, maxPromptTokens }, oldest, mentionedModel) {
+    const standard = maxPromptTokens === STANDARD.get(model);
+    const growing = inputTokens - oldest >= maxPromptTokens * 0.08;
+    if ((standard && mentionedModel) || inputTokens < maxPromptTokens * (growing ? 0.5 : 0.6)) {
+        return;
+    }
+    const percent = (tokens) => `約${Math.round(tokens * 100 / maxPromptTokens)}%`;
+    const usage = growing
+        ? `コンテキストの使用率が直近で${percent(oldest)}から${percent(inputTokens)}に増えた。`
+        : `現在のコンテキストの使用率は${percent(inputTokens)}。`;
+    const compact = "要点だけで続けられるなら、区切りのよいところで /compact を実行すると、会話を要約して空きを増やせる。";
+    const options = standard
+        ? "次の二つの選択肢を示す。" + compact
+            + "細かい経緯を参照し続けたいなら、/model で同じモデルのコンテキストサイズを大きくすると、自動要約までの余裕が増える。"
+        : "すでにコンテキストを拡大しているので、手動要約だけを案内する。" + compact;
+    return PREFIX + "使用率と選び方を伝える。短い確認や仕上げだけなら省く。" + usage + options;
 }
 
 function adviceForSession(path, sessionId, afterTool, checkTopic) {
@@ -19,7 +38,8 @@ function adviceForSession(path, sessionId, afterTool, checkTopic) {
     let calls = 0;
     let needsUser = afterTool;
     let checkWindow = true;
-    const tools = new Set();
+    let mentionedModel = false;
+    let hasWork = false;
     const failed = new Set();
     for (const { type, data } of mainEvents(path, TYPES, 4 * 1024 * 1024)) {
         if (!data || type === "session.truncation" || type === "session.context_cleared"
@@ -38,7 +58,8 @@ function adviceForSession(path, sessionId, afterTool, checkTopic) {
         if (type === "session.resume" && (!latest || data.selectedModel !== latest.model)) {
             break;
         }
-        if (type === "session.resume" && data.contextTier === "long_context") {
+        if (type === "session.resume" && data.contextTier === "long_context"
+            && latest.maxPromptTokens === STANDARD.get(latest.model)) {
             checkWindow = false;
         }
         if (type === "user.message") {
@@ -49,7 +70,8 @@ function adviceForSession(path, sessionId, afterTool, checkTopic) {
             return;
         }
         if (type === "assistant.message") {
-            checkWindow &&= !MODEL.test(data.content);
+            checkWindow &&= !COMPACT.test(data.content);
+            mentionedModel ||= MODEL.test(data.content);
             checkTopic &&= !NEW.test(data.content);
         }
         if (!checkWindow && !checkTopic) {
@@ -63,11 +85,8 @@ function adviceForSession(path, sessionId, afterTool, checkTopic) {
             return;
         }
         if (type === "tool.execution_start") {
-            if (WORK.has(data.toolName)) {
-                tools.add(data.toolName);
-            } else if (data.toolName === "sql" && /\btodos\b/i.test(data.arguments?.query)) {
-                tools.add("TODO");
-            }
+            hasWork ||= WORK.has(data.toolName)
+                || (data.toolName === "sql" && /\btodos\b/i.test(data.arguments?.query));
         }
         if (type !== "session.usage_record" || data.usage?.interactionType !== "conversation-agent") {
             continue;
@@ -76,14 +95,18 @@ function adviceForSession(path, sessionId, afterTool, checkTopic) {
         if (u.accounting?.sourceSessionId !== sessionId || !Number.isSafeInteger(u.inputTokens)
             || !STANDARD.has(u.model) || !Number.isSafeInteger(u.maxPromptTokens)
             || u.maxPromptTokens < STANDARD.get(u.model)
-            || u.inputTokens < 0 || u.inputTokens > u.maxPromptTokens || (latest && u.model !== latest.model)) {
+            || u.inputTokens < 0 || u.inputTokens > u.maxPromptTokens) {
+            break;
+        }
+        if (latest && (u.model !== latest.model || u.maxPromptTokens !== latest.maxPromptTokens)) {
+            // Without a model-change event, recent tools may belong to the previous window.
+            checkWindow = false;
             break;
         }
         latest ??= u;
         if (latest.inputTokens < STANDARD.get(latest.model) * 0.5) {
             return;
         }
-        checkWindow &&= u.maxPromptTokens === STANDARD.get(u.model);
         oldest = u.inputTokens;
         calls++;
     }
@@ -91,21 +114,19 @@ function adviceForSession(path, sessionId, afterTool, checkTopic) {
     if (!latest || needsUser) {
         return;
     }
-    const { inputTokens, maxPromptTokens } = latest;
-    const growth = inputTokens - oldest;
     const advice = [];
-    if (checkWindow && tools.size && (inputTokens >= maxPromptTokens * 0.6 || growth >= maxPromptTokens * 0.08)) {
-        advice.push(`${PREFIX}${inputTokens}/${maxPromptTokens} トークン。`
-            + `直近 ${calls} 回の入力の増減は ${growth} トークン。作業：${[...tools].join(", ")}。`
-            + "同じ作業を続けるなら、最初の進捗報告か回答で、圧縮前に残したい情報を挙げて"
-            + "同じモデルの長文枠（/model）を一度勧める。短い確認や仕上げだけなら省く。");
+    const tip = checkWindow && hasWork && windowAdvice(latest, oldest, mentionedModel);
+    if (tip) {
+        advice.push(tip);
     }
     if (checkTopic) {
-        advice.push("長い会話の後なので、今回の依頼が以前の判断や結果を必要とするか確認する。"
-            + "独立した別件を本格的に始めるなら、引き継がずに済む内容を挙げて /new を一度勧める。短い寄り道では省く。");
+        advice.push("以前の判断や結果が不要な別件を本格的に始める場合だけ、/new を勧める。"
+            + "新しいセッションなら、これまでの長いやり取りを引き継がずに、新しい作業にコンテキストを使えると伝える。"
+            + "短い寄り道なら省く。");
     }
     if (advice.length) {
-        return advice.join("\n") + "助言は一つ、理由を含めて1文。形式指定や提案済みの場合は省く。作業を止めず、自動変更もしない。";
+        return advice.join("\n") + "\n同じ作業か別件かを判断し、該当する場合だけ最初の進捗報告か回答で、作業報告と段落を分けて簡潔に伝える。"
+            + "作業内容は列挙しない。形式指定や提案済みの場合は省く。作業を止めず、自動変更もしない。";
     }
 }
 

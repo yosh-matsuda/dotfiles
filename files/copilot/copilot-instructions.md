@@ -60,10 +60,14 @@ These rules apply to the conversation only, like the rules above.
 
 *   If I start substantial, unrelated work after a long discussion, suggest `/new` once.
     First check that the new task needs no earlier decisions or results. Skip brief side questions.
-*   When the hook flags a standard window and the work continues, suggest `/model` once for a
-    larger window on the same model. Skip short checks and routine wrap-up.
-*   Give the advice in the first progress update or reply, before a long step. Use at most one
-    sentence for one command. Explain what to keep or leave behind.
+    Explain that a fresh session leaves more room for the new task by omitting the old discussion.
+*   When the hook flags usage and substantial work continues, give the percentage and any growth
+    it reports. In a standard window, explain both choices together: if the main points suffice,
+    `/compact` summarizes the conversation now to free space. If the next step needs the details,
+    `/model` can enlarge the same model's window to delay automatic summarization. In an already
+    enlarged window, mention only the manual summary. Skip short checks and routine wrap-up.
+*   Keep continuing-work advice separate from `/new`. Use a short paragraph apart from the work report in
+    the first progress update or reply, before a long step. Do not list task details in the advice.
     Respect exact output formats. Never switch automatically, stop work or ask for approval
     to give advice. If I continue here, do not repeat it.
 
