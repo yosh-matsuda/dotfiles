@@ -8,20 +8,24 @@ const PREFIX = "同じ作業がまだ続く場合だけ、";
 const LONG_REVIEW = "長文枠の必要性を確認する";
 // The auto-compact extension provides this tool and shares the thresholds in context-windows.mjs.
 const DECIDE = "decide_compaction";
-const FOCUS = "目的・制約、決定や見送りの理由、検証済みの数値と対象範囲、完了事項・残作業・承認待ち、再取得できない情報から、再開に必要な具体的な論点を選ぶ。";
-const COMPACT_FOCUS = "手動要約を案内するときだけ、今の会話に即して何を残すかを短い日本語の引数にする。" + FOCUS
+const RETAIN = "次の作業に必要な情報を特定する。条件・例外・依存関係、判断の経緯や原文を引き続き参照するなら履歴を残す。"
+    + "案や仮説の比較中、原因の調査中、必要な情報の再取得ができない場合や多くの時間や費用がかかる場合も履歴を残す。";
+const COMPACT_WHEN = RETAIN + "回答待ち、作業終了時、判断に迷う場合も履歴を残す。"
+    + "要約を選ぶのは、作業が自然な区切りに達し、要約と手元のファイルだけで必要な情報を復元して次も同じ判断ができる場合だけ。";
+const FOCUS = "要約の指示は次の作業に必要な論点に絞る。目的・制約、決定や見送りの理由、完了事項・残作業・承認待ちを考慮する。"
+    + "実施済み・提案・未確認を区別し、仕様の条件には例外と境界値を、未解決の仮説には検証結果を添える。"
+    + "検証済みの数値には対象範囲・期間・母数・単位・比較対象を分かる範囲で添える。再取得できない情報を優先し、再取得できるものは参照先を残す。秘密情報は含めない。";
+const MANUAL_FOCUS = "手動要約を勧めるときだけ、今の会話に即して何を残すかを短い日本語の引数にする。"
     + "この返信で /compact に半角スペースと引数を続け、貼り付け用のコードブロックに1行で示す。"
-    + "秘密情報は含めず、追加のモデル呼び出しはしない。実行はユーザーに任せる。";
-const MANUAL_LONG = "これまでの細かな経緯が不要で、要点や決定事項で続けられるなら /compact を今の区切りで実行するよう強く勧める。"
-    + "前のやり取りの詳細が必要なら、長文枠を維持する。勝手に要約を実行しない。" + COMPACT_FOCUS;
+    + "追加のモデル呼び出しはしない。実行はユーザーに任せる。";
+const MANUAL_LONG = "要約の条件を満たす場合だけ /compact を勧め、それ以外は長文枠を維持する。勝手に要約を実行しない。" + MANUAL_FOCUS;
 const AUTO_LONG = `依頼への対応を終えたら、最後のツール呼び出しとして ${DECIDE} を1回呼び、この区切りで要約するかを判断する。`
-    + "要点や決定事項で続けられるなら action を compact にし、focus には今の会話に即して何を残すかを短い日本語で書く。" + FOCUS
-    + "focus に秘密情報を含めない。"
-    + "以前の逐語的な詳細がこの後の作業に必要なら keep と needs_details、ユーザーの回答を待つなら awaiting_user、"
+    + "原則は keep。履歴が必要なら needs_details、ユーザーの回答を待つなら awaiting_user、"
     + "作業がここで終わるなら work_ending、判断できなければ unclear を選ぶ。"
+    + "要約の条件を満たす場合だけ action を compact にし、focus に今の会話に即した要約の指示を短い日本語で書く。"
     + "compact を選んだら、返信の最後に、応答の終了後に会話を自動で要約することを一文で伝え、コマンド名は書かない。"
     + "使用量の説明は書かない。"
-    + `${DECIDE} が無いか拒否された場合だけ、代わりに手動の要約を案内する。` + MANUAL_LONG;
+    + `${DECIDE} が無いか拒否された場合だけ、次の手動案内に切り替える。` + MANUAL_LONG;
 const SAMPLE = 16;
 const NOTIFICATION = /^\s*<system_notification>/;
 const COMPACT = /(?<![\w./-])\/compact(?![\w./-])/;
@@ -48,12 +52,12 @@ function windowAdvice({ inputTokens, maxPromptTokens }, window, oldest, mentione
                 : remaining > 0 ? `長文料金の境界まで約${Math.round(remaining / 1000)}Kトークン。`
                     : `長文料金の境界${boundary / 1000}Kを超えている。`;
             const auto = !decision?.failed;
-            return { auto, text: PREFIX + used + "で、" + billing + (auto ? AUTO_LONG : MANUAL_LONG) };
+            return { auto, text: PREFIX + used + "で、" + billing + COMPACT_WHEN + FOCUS + (auto ? AUTO_LONG : MANUAL_LONG) };
         }
         if (!reviewedLongContext && inputTokens >= review && oldest < review) {
             return { text: PREFIX + used + "に達した。"
                 + (window.priceJump ? `長文料金の境界は${boundary / 1000}K。` : flatPrice)
-                + `${LONG_REVIEW}。これからの作業で以前の会話の逐語的な詳細が必要かを確認する。`
+                + `${LONG_REVIEW}。` + RETAIN
                 + "ここでは必要性の確認にとどめ、まだ要約やコマンドを提案しない。" };
         }
         return;
@@ -65,10 +69,10 @@ function windowAdvice({ inputTokens, maxPromptTokens }, window, oldest, mentione
     const usage = growing
         ? `コンテキストの使用率が直近で${percent(oldest)}から${percent(inputTokens)}に増えた。`
         : `現在のコンテキストの使用率は${percent(inputTokens)}。`;
-    return { text: PREFIX + "使用率と選び方を伝える。短い確認や仕上げだけなら省く。" + usage + "次の二つの選択肢を示す。"
-        + "要点だけで続けられるなら、区切りのよいところで /compact を実行すると、会話を要約して空きを増やせる。"
-        + "細かい経緯を参照し続けたいなら、/model で同じモデルのコンテキストサイズを大きくすると、自動要約までの余裕が増える。"
-        + COMPACT_FOCUS };
+    return { text: PREFIX + "使用率と選び方を伝える。短い確認や仕上げだけなら省く。" + usage + COMPACT_WHEN
+        + "次の二つの選択肢を示す。条件を満たすなら /compact で会話を要約して空きを増やせる。"
+        + "履歴が必要な場合や迷う場合は、/model で同じモデルのコンテキストサイズを大きくすると、自動要約までの余裕が増える。"
+        + FOCUS + MANUAL_FOCUS };
 }
 
 // A stop hook's block reason comes back as a queued user message and runs this hook again.

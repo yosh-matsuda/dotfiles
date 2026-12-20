@@ -160,6 +160,19 @@ function usage(inputTokens, maxPromptTokens = 272000, model = "gpt-6.3-astra", s
 const review = { type: "tool.execution_start", data: { toolName: "task" } };
 const focusAdvice = /今の会話.*日本語の引数.*\/compact .*引数.*コードブロックに1行/;
 
+function checkRetention(advice) {
+    assert.match(advice, /次の作業に必要な情報.*条件・例外・依存関係.*判断の経緯.*原文/);
+    assert.match(advice, /仮説の比較.*原因の調査.*再取得.*時間や費用.*履歴を残す/);
+}
+
+function checkCompaction(advice) {
+    checkRetention(advice);
+    assert.match(advice, /回答待ち.*作業終了.*判断に迷う場合.*履歴を残す/);
+    assert.match(advice, /自然な区切り.*要約と手元のファイル.*同じ判断.*場合だけ/);
+    assert.match(advice, /実施済み・提案・未確認.*条件.*例外.*境界値.*仮説.*検証結果/);
+    assert.match(advice, /数値.*期間・母数・単位・比較対象.*参照先.*秘密情報/);
+}
+
 test("consider growth and recent work, not high usage alone", (t) => {
     const run = fixture(t);
     const check = (...events) => run("context-advice", "", events);
@@ -168,6 +181,7 @@ test("consider growth and recent work, not high usage alone", (t) => {
     assert.equal(check(usage(130000), review, usage(140000)), undefined);
     const advice = check(usage(100000), review, user, usage(140000));
     assert.deepEqual(Object.keys(advice), ["additionalContext"]);
+    checkCompaction(advice.additionalContext);
     assert.match(advice.additionalContext, /約37%から約51%.*\/compact.*要約.*\/model.*同じモデル.*自動要約/);
     assert.match(advice.additionalContext, focusAdvice);
     const steady = check(usage(119000, 200000, "claude-opus-5.5"), review, usage(120000, 200000, "claude-opus-5.5"));
@@ -186,15 +200,16 @@ test("review long context before the billing boundary and suggest compacting ahe
     assert.equal(check(long(179999), review), undefined);
     const crossingReview = [long(179999), review, long(180000)];
     const early = check(resume, ...crossingReview);
-    assert.match(early, /約180K.*約20%.*272K.*逐語的な詳細が必要/);
-    assert.doesNotMatch(early, /\/compact|\/model|\/new|引数/);
+    assert.match(early, /約180K.*約20%.*272K/);
+    checkRetention(early);
+    assert.doesNotMatch(early, /\/compact|\/model|\/new|引数|decide_compaction/);
     const reviewed = { type: "hook.end", data: { output: { additionalContext: early } } };
     assert.equal(check(resume, ...crossingReview, reviewed, long(181000)), undefined);
     const crossingPrice = [resume, long(200000), review, long(230000)];
     const compact = check(...crossingPrice);
     assert.match(compact, /約230K.*約42K.*\/compact.*長文枠を維持.*勝手に要約/);
     assert.match(compact, focusAdvice);
-    assert.match(compact, /数値と対象範囲.*承認待ち.*追加のモデル呼び出しはしない.*実行はユーザー/);
+    assert.match(compact, /承認待ち.*追加のモデル呼び出しはしない.*実行はユーザー/);
     assert.doesNotMatch(compact, /\/model/);
     assert.match(check(...crossingPrice, reviewed), /\/compact/);
     assert.equal(check(...crossingPrice, message("要約には /compact を使えるのだ。")), undefined);
@@ -202,7 +217,8 @@ test("review long context before the billing boundary and suggest compacting ahe
     assert.match(overBoundary, /272Kを超えている.*\/compact/);
     const opus = (tokens) => usage(tokens, 952000, "claude-opus-5.5");
     const opusReview = check(opus(129999), review, opus(130000));
-    assert.match(opusReview, /約130K.*約14%.*既定枠200Kを超えても単価は変わらない.*逐語的な詳細が必要/);
+    assert.match(opusReview, /約130K.*約14%.*既定枠200Kを超えても単価は変わらない/);
+    checkRetention(opusReview);
     assert.doesNotMatch(opusReview, /長文料金|\/compact|decide_compaction/);
     const opusCompact = check(opus(169999), review, opus(700000));
     assert.match(opusCompact, /約700K.*約74%.*単価は変わらないが.*入力量に比例.*decide_compaction/);
@@ -222,8 +238,9 @@ test("ask Astra's long window for one compaction decision and respect the latest
     const long = (tokens) => usage(tokens, 922000);
     const reached = [long(200000), review, long(230000)];
     const auto = check(reached);
-    assert.match(auto, /約230K.*最後のツール呼び出しとして decide_compaction を1回.*focus.*数値と対象範囲.*秘密情報/);
-    assert.match(auto, /needs_details.*awaiting_user.*work_ending.*unclear.*一文で伝え、コマンド名は書かない/);
+    checkCompaction(auto);
+    assert.match(auto, /約230K.*最後のツール呼び出しとして decide_compaction を1回.*原則は keep/);
+    assert.match(auto, /needs_details.*awaiting_user.*work_ending.*unclear.*compact.*focus.*一文で伝え、コマンド名は書かない/);
     assert.match(auto, /使用量の説明は書かない.*無いか拒否された場合だけ.*\/compact/);
     assert.doesNotMatch(auto, /自動変更もしない|段落を分けて/);
     assert.match(check(reached, { prompt: "続けて" }), /別件なら \/new だけを案内して decide_compaction は呼ばない/);
@@ -236,7 +253,8 @@ test("ask Astra's long window for one compaction decision and respect the latest
         assert.match(after(decision, 235000), /decide_compaction/);
     }
     const rejected = after(decided({ action: "compact", focus: "残す" }, false), 235000);
-    assert.match(rejected, /\/compact を今の区切りで.*勝手に要約.*\/compact に半角スペース.*自動変更もしない/s);
+    checkCompaction(rejected);
+    assert.match(rejected, /場合だけ \/compact を勧め.*長文枠を維持.*勝手に要約.*\/compact に半角スペース.*自動変更もしない/s);
     assert.doesNotMatch(rejected, /decide_compaction/);
     assert.match(after([...decided(keep("needs_details"), false), ...decided(keep("awaiting_user"))], 235000), /decide_compaction/);
     const child = decided(keep("needs_details")).map((e) => ({ ...e, agentId: "child" }));

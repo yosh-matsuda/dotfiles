@@ -207,15 +207,18 @@ export function createAutoCompact(getSession, env = process.env) {
             type: "object",
             properties: {
                 action: { type: "string", enum: ["compact", "keep"],
-                    description: "compact to summarize after the reply, keep to retain the full conversation" },
+                    description: "Prefer keep. Choose compact only at a natural break in ongoing work when the summary "
+                        + "and available files suffice to make the same decisions in the next step." },
                 reason: { type: "string", description: "One short Japanese sentence on why" },
                 keep_reason: { type: "string", enum: KEEP_REASONS,
-                    description: "Required for keep: needs_details when later work needs earlier details verbatim, "
+                    description: "Required for keep: needs_details for ongoing comparisons or investigations, "
+                        + "or when the next step needs conditions, exceptions, dependencies, earlier reasoning, "
+                        + "exact text or evidence that is hard or costly to recover; "
                         + "awaiting_user when waiting for the user's answer, work_ending when the work ends here, "
                         + "unclear when you cannot judge" },
                 focus: { type: "string",
                     description: `Required for compact: a short Japanese instruction, up to ${MAX_FOCUS} characters, `
-                        + "naming what the summary must preserve for resuming the work. No secrets." },
+                        + "naming what the next step needs, including relevant conditions, evidence and sources. No secrets." },
             },
             required: ["action", "reason"],
             additionalProperties: false,
