@@ -1,6 +1,6 @@
 // Let the main agent decide whether to compact in a long-context window before the default window fills.
 // The agent writes the focus; this module compacts once the session goes idle.
-import { readWindows, thresholds, windowsFromModels, writeWindows } from "../../hooks/context-windows.mjs";
+import { mergeWindows, readWindows, thresholds, writeWindows } from "../../hooks/context-windows.mjs";
 
 export const TOOL = "decide_compaction";
 const MAX_FOCUS = 400;
@@ -35,7 +35,6 @@ function tokens(value) {
 
 export function createAutoCompact(getSession, env = process.env) {
     const override = lowered(env);
-    let windows = readWindows(env);
     let usage;
     let callIds = new Set();
     let blockReasons = [];
@@ -62,10 +61,11 @@ export function createAutoCompact(getSession, env = process.env) {
     // Cache the catalog for the context-advice hook, which cannot call the SDK.
     async function refreshWindows() {
         try {
-            const fresh = windowsFromModels((await getSession().rpc.model.list())?.list);
-            if (fresh.size) {
-                windows = fresh;
-                writeWindows(fresh, env);
+            const list = (await getSession().rpc.model.list())?.list;
+            // Read after the await so a refresh that finished meanwhile is merged, not overwritten.
+            const merged = mergeWindows(readWindows(env), list);
+            if (merged.size) {
+                writeWindows(merged, env);
             }
         } catch (error) {
             await log(`Auto-compact could not cache the context windows: ${error?.message ?? error}`, "warning");
@@ -73,7 +73,8 @@ export function createAutoCompact(getSession, env = process.env) {
     }
 
     function decide(args, invocation) {
-        const window = usage && windows.get(usage.model);
+        // Read the cache on each call, as the hook does, so both judge the window from the same file.
+        const window = usage && readWindows(env).get(usage.model);
         const threshold = window && Math.min(thresholds(window.standard).compact, override);
         const observed = usage
             ? `model=${usage.model}, maxPromptTokens=${usage.maxPromptTokens}, inputTokens=${usage.inputTokens}`
@@ -152,11 +153,12 @@ export function createAutoCompact(getSession, env = process.env) {
     function handleEvent(event) {
         const type = event?.type;
         const data = event?.data ?? {};
-        if (type === "session.idle") {
-            return compactWhenIdle(data);
-        }
+        // Subagents forward their own session.idle; only the main agent's ends the reply.
         if (!type || !isRoot(event)) {
             return;
+        }
+        if (type === "session.idle") {
+            return compactWhenIdle(data);
         }
         // Extensions receive assistant.usage but not session.usage_record, which only the log keeps.
         if (type === "assistant.usage") {

@@ -8,8 +8,8 @@ import { dirname, join } from "node:path";
 const STEP = 10000;
 // The 10K-step thresholds need a default window of at least 100K.
 const MIN_STANDARD = 100000;
-const PRICES = ["input_price", "output_price", "cache_read_price", "cache_write_price"];
-// Used only while no cache exists. priceJump: the long tier bills more per token above the default budget.
+const PRICES = ["input_price", "output_price", "cache_read_price", "cache_write_price", "cache_write_1h_price"];
+// Used only while no cache with a valid entry exists. priceJump: the long tier bills more per token above the default budget.
 const FALLBACK = [
     ["gpt-6.3-astra", { standard: 272000, priceJump: true }],
     ["claude-opus-5.5", { standard: 200000, priceJump: false }],
@@ -26,6 +26,7 @@ export function windowsPath(env = process.env) {
 
 const camel = (key) => key.replace(/_(\w)/g, (_, c) => c.toUpperCase());
 const field = (tier, key) => tier?.[key] ?? tier?.[camel(key)];
+const higher = (a, b) => Number.isFinite(a) && Number.isFinite(b) && a > b;
 
 // session.rpc.model.list() returns the API's token_prices.{default,long_context};
 // the SDK's listModels() flattens the default tier into tokenPrices with a nested longContext.
@@ -43,21 +44,40 @@ export function windowsFromModels(list) {
         const [prices, long] = tiers(model?.billing);
         const window = {
             standard: field(prices, "max_prompt_tokens"),
-            priceJump: PRICES.some((key) => field(long, key) > field(prices, key)),
+            priceJump: PRICES.some((key) => higher(field(long, key), field(prices, key))),
         };
-        if (typeof model?.id === "string" && valid(window) && field(long, "max_prompt_tokens") > window.standard) {
+        if (typeof model?.id === "string" && valid(window) && higher(field(long, "max_prompt_tokens"), window.standard)) {
             windows.set(model.id, window);
         }
     }
     return windows;
 }
 
-// A readable cache is authoritative, so a model that loses its long tier loses the advice too.
+// A session lists only the models it may select, so a model missing from the list keeps its entry.
+// A listed model with prices but no larger long tier loses it.
+export function mergeWindows(current, list) {
+    const merged = new Map(current);
+    for (const model of Array.isArray(list) ? list : []) {
+        const [prices] = tiers(model?.billing);
+        if (typeof model?.id === "string" && prices && typeof prices === "object") {
+            merged.delete(model.id);
+        }
+    }
+    for (const [id, window] of windowsFromModels(list)) {
+        merged.set(id, window);
+    }
+    return merged;
+}
+
+// A cache with a valid entry is authoritative, so a model that loses its long tier loses the advice too.
 export function readWindows(env = process.env) {
     try {
         const models = JSON.parse(readFileSync(windowsPath(env), "utf8"))?.models;
-        if (models && typeof models === "object") {
-            return new Map(Object.entries(models).filter(([, window]) => valid(window)));
+        if (models && typeof models === "object" && !Array.isArray(models)) {
+            const windows = new Map(Object.entries(models).filter(([, window]) => valid(window)));
+            if (windows.size) {
+                return windows;
+            }
         }
     } catch {
         // Fall back below when the cache is missing or unreadable.

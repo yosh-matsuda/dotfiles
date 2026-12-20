@@ -261,6 +261,10 @@ test("scale the windows and thresholds to the cached catalog", (t) => {
     for (const model of ["gpt-6.3-astra", "claude-opus-5.5", "broken"]) {
         assert.equal(check(usage(700000, 952000, model), review), undefined);
     }
+    // A cache without a valid entry falls back to the built-in windows.
+    writeFileSync(join(run.root, "cache", "context-windows.json"), JSON.stringify({ models: [] }));
+    assert.match(check(usage(700000, 952000, "claude-opus-5.5"), review), /decide_compaction/);
+    assert.equal(check(haiku(80000), review), undefined);
 });
 
 test("skip a stop hook's retry of the reply", (t) => {

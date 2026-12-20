@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -21,7 +21,7 @@ function setup({ env = {}, mode = "interactive", queue = {}, compact, models } =
                 if (models instanceof Error) {
                     throw models;
                 }
-                return { list: models ?? [] };
+                return { list: (typeof models === "function" ? await models() : models) ?? [] };
             } },
             queue: { pendingItems: async () => ({ items: [], steeringMessages: [], ...queue }) },
             history: {
@@ -53,6 +53,8 @@ test("accept a root decision in a long window at the threshold and compact once 
     s.request("call");
     assert.match(s.decide(compact), /予約/);
     s.emit("tool.execution_start", { toolName: "sql" });
+    await s.emit("session.idle", { mode: "interactive" }, { agentId: "child" });
+    assert.deepEqual(s.calls, []);
     await idle(s);
     assert.deepEqual(s.calls, [{ customInstructions: "配備済みの対象と承認待ちを残す" }]);
     assert.match(s.logs.at(-1).message, /230,000 tokens at the decision, 200,000 removed, 30,000 now in context/);
@@ -99,40 +101,60 @@ test("cache the catalog's long windows and use them instead of the built-in ones
         { id: "claude-sonnet-5", ...raw(200000, 300, [936000, 300]) },
         { id: "claude-haiku-5.5", ...raw(100000, 10, [936000, 50]) },
         { id: "gpt-5.3-codex", ...raw(272000, 175) },
-        // The SDK's listModels() shape.
+        // Listed without a long tier, so the built-in entry goes.
+        { id: "gpt-6.3-astra", ...raw(272000, 800) },
+        // The SDK's listModels() shape; a missing default price is not a cheaper one.
         { id: "gpt-6.1-sol", billing: { tokenPrices: { maxPromptTokens: 272000, inputPrice: 200,
             longContext: { maxPromptTokens: 922000, inputPrice: 400 } } } },
+        { id: "gemini-4-neon", billing: { tokenPrices: { maxPromptTokens: 200000, inputPrice: 300, cacheWritePrice: null,
+            longContext: { maxPromptTokens: 983040, inputPrice: 300, cacheWritePrice: 5 } } } },
         { id: "auto", billing: { discountPercent: 10 } },
     ];
     const s = setup({ models });
+    const cacheFile = join(s.env.COPILOT_HOME, "cache", "context-windows.json");
+    const early = setup({ env: s.env });
     await s.auto.refreshWindows();
-    const cached = JSON.parse(readFileSync(join(s.env.COPILOT_HOME, "cache", "context-windows.json"), "utf8"));
-    assert.deepEqual(cached, { models: {
+    const cached = () => JSON.parse(readFileSync(cacheFile, "utf8")).models;
+    assert.deepEqual(cached(), {
+        "claude-opus-5.5": { standard: 200000, priceJump: false },
         "claude-sonnet-5": { standard: 200000, priceJump: false },
         "claude-haiku-5.5": { standard: 100000, priceJump: true },
         "gpt-6.1-sol": { standard: 272000, priceJump: true },
-    } });
-    const check = (tokens, max, model) => {
-        s.usage(tokens, max, model);
-        s.request("call");
-        return s.decide(compact);
+        "gemini-4-neon": { standard: 200000, priceJump: false },
+    });
+    const check = (session, tokens, max, model) => {
+        session.usage(tokens, max, model);
+        session.request("call");
+        return session.decide(compact);
     };
-    assert.equal(check(169999, 936000, "claude-sonnet-5").resultType, "failure");
-    assert.match(check(170000, 936000, "claude-sonnet-5"), /予約/);
-    assert.match(check(80000, 936000, "claude-haiku-5.5"), /予約/);
-    assert.equal(check(240000, 922000).resultType, "failure");
-    assert.equal(check(240000, 400000, "gpt-5.3-codex").resultType, "failure");
+    assert.equal(check(s, 169999, 936000, "claude-sonnet-5").resultType, "failure");
+    assert.match(check(s, 170000, 936000, "claude-sonnet-5"), /予約/);
+    assert.match(check(s, 80000, 936000, "claude-haiku-5.5"), /予約/);
+    assert.equal(check(s, 240000, 922000).resultType, "failure");
+    assert.equal(check(s, 240000, 400000, "gpt-5.3-codex").resultType, "failure");
+    // A session started before the refresh judges from the same file as the hook.
+    assert.match(check(early, 170000, 936000, "claude-sonnet-5"), /予約/);
 
+    const sonnetOnly = [{ id: "claude-sonnet-5", ...raw(200000, 300, [500000, 300]) }];
+    // Another session refreshes the cache while this one waits for its list.
+    const restricted = setup({ env: s.env, models: async () => {
+        await setup({ env: s.env, models: [{ id: "grok-4.7", ...raw(200000, 200, [500000, 400]) }] }).auto.refreshWindows();
+        return sonnetOnly;
+    } });
+    await restricted.auto.refreshWindows();
+    assert.deepEqual(Object.keys(cached()).sort(),
+        ["claude-haiku-5.5", "claude-opus-5.5", "claude-sonnet-5", "gemini-4-neon", "gpt-6.1-sol", "grok-4.7"]);
     const restarted = setup({ env: s.env, models: new Error("offline") });
     await restarted.auto.refreshWindows();
     assert.match(restarted.logs.at(-1).message, /could not cache.*offline/);
-    restarted.usage(170000, 936000, "claude-sonnet-5");
-    restarted.request("call");
-    assert.match(restarted.decide(compact), /予約/);
+    assert.match(check(restarted, 80000, 936000, "claude-haiku-5.5"), /予約/);
+
     const fallback = setup();
-    fallback.usage(170000, 952000, "claude-opus-5.5");
-    fallback.request("call");
-    assert.match(fallback.decide(compact), /予約/);
+    assert.match(check(fallback, 170000, 952000, "claude-opus-5.5"), /予約/);
+    const invalid = setup();
+    mkdirSync(join(invalid.env.COPILOT_HOME, "cache"), { recursive: true });
+    writeFileSync(join(invalid.env.COPILOT_HOME, "cache", "context-windows.json"), JSON.stringify({ models: [] }));
+    assert.match(check(invalid, 230000, 922000), /予約/);
 });
 
 test("validate the arguments and let keep replace a scheduled compaction", () => {
