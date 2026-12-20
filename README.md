@@ -292,6 +292,8 @@ The `brew` role installs Copilot CLI as the Homebrew cask `copilot-cli`. The pla
 
 `~/.copilot/settings.json` is merged, not symlinked, because Copilot CLI rewrites the file atomically. Each run restores the tracked keys in `files/copilot/settings.json`. It preserves local keys such as herdr's `SessionStart`, but replaces each tracked list of hooks. To keep a local change everywhere, copy it into `files/copilot/settings.json`.
 
+New interactive Copilot CLI sessions start with the long context window on supported models (`"contextTier": "long_context"`). Run `copilot --context default` to use the standard window for one session. [Context advice](#context-advice) and [automatic compaction](#automatic-compaction) still use the model's standard window for their thresholds.
+
 The playbook reports local-only keys after the Copilot tasks. Check by hand with:
 
 ```bash
@@ -309,7 +311,7 @@ Copilot sessions in the VS Code agent host do not run this CLI: VS Code starts t
 
 -   The sync goes one way from the tracked file, not from the live `~/.copilot/settings.json`. A change made in the VS Code settings, or in the CLI without copying it into `files/copilot/settings.json`, is overwritten on the next run.
 -   A CLI value that VS Code has no counterpart for stops the role with an error, instead of writing a value that VS Code ignores.
--   `model` is not synced. New VS Code conversations start on Copilot Fusion Max: [files/windows/vscode/settings.json](files/windows/vscode/settings.json) sets `"chat.defaultModel": "auto"`, and [files/windows/vscode/chatLanguageModels.json](files/windows/vscode/chatLanguageModels.json) sets the `hydrafusion-max` tier of `auto`. VS Code keeps the effort per model and `auto` has none, so `effortLevel` applies in VS Code only when the CLI model is picked there.
+-   `model` and `contextTier` are not synced. New VS Code conversations start on Copilot Fusion Max: [files/windows/vscode/settings.json](files/windows/vscode/settings.json) sets `"chat.defaultModel": "auto"`, and [files/windows/vscode/chatLanguageModels.json](files/windows/vscode/chatLanguageModels.json) sets the `hydrafusion-max` tier of `auto`. VS Code keeps the effort per model and `auto` has none, so `effortLevel` applies in VS Code only when the CLI model is picked there.
 -   Settings of the terminal UI, such as `theme` and `statusLine`, have no counterpart.
 
 Without `includeCoAuthoredBy` set to `false` in `globalStorage/agent-host-config.json` of the VS Code user data on the host that runs them, sessions in the VS Code agent host add a `Co-authored-by: Copilot` trailer to their commits; `git.addAICoAuthor` does not turn it off. VS Code writes that key into every agent host it is connected to, remote hosts included, from `chat.agentHost.copilot.includeCoAuthoredBy`, which defaults to `true` and overwrites a `false` written by hand. For an agent host that VS Code has not yet written to, the `dotfiles` role also merges the CLI key into `~/.vscode-server/data/User/globalStorage/agent-host-config.json` when that file exists. A session reads the value when it starts or resumes.

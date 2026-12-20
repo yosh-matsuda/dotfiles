@@ -1,5 +1,6 @@
 {
   "beep": false,
+  "contextTier": "long_context",
   "copyOnSelect": true,
   "defaultPermissionMode": "allow-all",
   "effortLevel": "high",
