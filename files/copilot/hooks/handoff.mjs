@@ -139,7 +139,7 @@ export function handoffCheck(input, text) {
         if (type !== "assistant.message" || !data.toolRequests?.length) {
             continue;
         }
-        const tools = data.toolRequests.filter((r) => r.name !== "task_complete");
+        const tools = data.toolRequests.filter((r) => r.name !== "task_complete" && r.name !== "decide_compaction");
         if (!tools.length) {
             continue;
         }

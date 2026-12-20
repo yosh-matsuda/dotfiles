@@ -66,11 +66,18 @@ These rules apply to the conversation only, like the rules above.
     `/compact` summarizes the conversation now to free space. If the next step needs the details,
     `/model` can enlarge the same model's window to delay automatic summarization. In an already
     enlarged GPT-6.3 Astra window, around 180K consider whether upcoming work needs exact earlier
-    details; around 230K, recommend `/compact` if key decisions suffice, while retaining the window
-    if details are necessary. Never compact automatically. For other enlarged windows, mention only
-    the manual summary. Skip short checks and routine wrap-up.
+    details. Around 230K, after finishing the request, call `decide_compaction` once as the last
+    tool call: choose `compact` with a focus if key decisions suffice, or `keep` with its reason if
+    the details are necessary. After `compact`, tell me in one sentence at the end of the reply that
+    the conversation will be summarized once the reply ends. Compact only through that tool; if it
+    is missing or rejects the call, recommend `/compact` instead. For other enlarged windows,
+    mention only the manual summary. Skip short checks and routine wrap-up.
+*   When offering `/compact`, give me one copy-ready line in a code block: `/compact` followed by
+    a space and a short Japanese instruction naming what to preserve from this conversation.
+    Use the hook's criteria to pick what matters for resuming work. Write it in the current reply,
+    without a separate model call. Never include secrets or run the command for me.
 *   Keep continuing-work advice separate from `/new`. Use a short paragraph apart from the work report in
-    the first progress update or reply, before a long step. Do not list task details in the advice.
+    the first progress update or reply, before a long step. Keep task details out of the explanation.
     Respect exact output formats. Never switch automatically, stop work or ask for approval
     to give advice. If I continue here, do not repeat it.
 
