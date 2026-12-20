@@ -6,11 +6,13 @@ const MIN_LETTERS = 20;
 const MIN_KANA_RATIO = 0.15;
 const KANA = /[\u3040-\u309f\u30a0-\u30ff]/;
 const FENCED_CODE = /^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[`~]*[ \t]*$/gm;
+const MARKDOWN_QUOTE = /^[ \t]*>[ \t]?.*$/gm;
 const ASK_USER_AS_TEXT = /^[ \t]*<ask_user>/m;
 
 function countLetters(text) {
     const prose = text
         .replace(FENCED_CODE, "")
+        .replace(MARKDOWN_QUOTE, "")
         .replace(/`[^`\n]*`/g, "")
         .replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, (link, label) => (KANA.test(label) ? label : ""))
         .replace(/https?:\/\/\S+/g, "");

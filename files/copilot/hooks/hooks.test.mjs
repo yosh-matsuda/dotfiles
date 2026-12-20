@@ -119,6 +119,13 @@ test("check Japanese forms and final replies without blocking a rewrite", (t) =>
         })?.permissionDecision, "deny");
     }
     assert.equal(run("reply-language", "stop", [message(english)])?.decision, "block");
+    const citedEnglish = "Header-only C++20 reflection for structs and enums, with automatic C++26 static reflection support. No macros or registration required.";
+    assert.equal(run("reply-language", "stop", [
+        message(`${explanation}\n\n> ${citedEnglish}`),
+    ]), undefined);
+    assert.equal(run("reply-language", "stop", [
+        message(`This explanation is written in English and contains enough letters to fail the Japanese check.\n\n> ${citedEnglish}`),
+    ])?.decision, "block");
     assert.equal(run("reply-language", "stop", [message(english)], { stop_hook_active: true }), undefined);
     assert.equal(run("reply-language", "stop", [message(english)], { stop_reason: "cancelled" }), undefined);
     assert.equal(run("reply-language", "stop", [message("```xml\n<ask_user>\n```")]), undefined);
