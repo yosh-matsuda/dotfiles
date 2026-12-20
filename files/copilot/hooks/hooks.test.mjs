@@ -167,21 +167,26 @@ test("consider growth and recent work, not high usage alone", (t) => {
     assert.equal(run("context-advice", "", [usage(210000), review], { agentId: "child" }), undefined);
 });
 
-test("offer only manual compaction at the active long window's thresholds", (t) => {
+test("review long context before the billing boundary and suggest compacting ahead of it", (t) => {
     const run = fixture(t);
     const check = (...events) => run("context-advice", "", events)?.additionalContext;
     const long = (tokens) => usage(tokens, 922000);
     const resume = { type: "session.resume", data: { selectedModel: "gpt-6.3-astra", contextTier: "long_context" } };
-    assert.equal(check(long(300000), review, long(460999)), undefined);
-    assert.equal(check(long(387241), review, long(461000)), undefined);
-    assert.equal(check(long(553199), review), undefined);
-    const growing = check(long(387240), review, long(461000));
-    assert.match(growing, /約42%から約50%.*\/compact/);
-    assert.doesNotMatch(growing, /\/model|\/new/);
-    const high = [resume, long(553200), review];
-    assert.match(check(...high), /約60%.*\/compact/);
-    assert.equal(check(...high, message("区切りで `/compact` を使えるのだ。")), undefined);
-    assert.match(check(...high, message("モデルの確認は /model なのだ。")), /\/compact/);
+    assert.equal(check(long(179999), review), undefined);
+    const crossingReview = [long(179999), review, long(180000)];
+    const early = check(resume, ...crossingReview);
+    assert.match(early, /約180K.*約20%.*272K.*逐語的な詳細が必要/);
+    assert.doesNotMatch(early, /\/compact|\/model|\/new/);
+    const reviewed = { type: "hook.end", data: { output: { additionalContext: early } } };
+    assert.equal(check(resume, ...crossingReview, reviewed, long(181000)), undefined);
+    const crossingPrice = [resume, long(200000), review, long(230000)];
+    const compact = check(...crossingPrice);
+    assert.match(compact, /約230K.*約42K.*\/compact.*長文枠を維持.*勝手に要約/);
+    assert.doesNotMatch(compact, /\/model/);
+    assert.match(check(...crossingPrice, reviewed), /\/compact/);
+    assert.equal(check(...crossingPrice, message("要約には /compact を使えるのだ。")), undefined);
+    const overBoundary = check(resume, long(280000), review);
+    assert.match(overBoundary, /272Kを超えている.*\/compact/);
     const opus = check(usage(700000, 952000, "claude-opus-5.5"), review);
     assert.match(opus, /約74%.*\/compact/);
     assert.doesNotMatch(opus, /\/model/);
@@ -192,8 +197,9 @@ test("check for a new topic on human prompts independently of continuing work", 
     const check = (...events) => run("context-advice", "", events, { prompt: "別件を調べたい" })?.additionalContext;
     assert.equal(check(usage(100000)), undefined);
     const long = check(usage(310000, 922000), review);
-    assert.match(long, /\/new.*新しいセッション.*引き継がず/);
-    assert.doesNotMatch(long, /\/model|\/compact|%/);
+    assert.match(long, /\/compact[\s\S]*\/new.*新しいセッション.*引き継がず/);
+    assert.match(long, /別件なら \/new だけ.*継続作業ならコンテキスト/);
+    assert.doesNotMatch(long, /\/model/);
     const high = [usage(188431), review];
     assert.match(check(...high), /\/compact.*\/model.*\n.*\/new/);
     const expanded = check(...high, message("長文枠は /model で選べるのだ。"));
