@@ -1,9 +1,8 @@
-// Let the main agent decide whether to compact near GPT-6.3 Astra's long-context price boundary.
+// Let the main agent decide whether to compact in a long-context window before the default window fills.
 // The agent writes the focus; this module compacts once the session goes idle.
+import { readWindows, thresholds, windowsFromModels, writeWindows } from "../../hooks/context-windows.mjs";
+
 export const TOOL = "decide_compaction";
-export const MODEL = "gpt-6.3-astra";
-export const STANDARD_WINDOW = 272000;
-const DEFAULT_MIN_TOKENS = 230000;
 const MAX_FOCUS = 400;
 const KEEP_REASONS = ["needs_details", "awaiting_user", "work_ending", "unclear"];
 // Tools that may follow the decision without making it stale.
@@ -12,9 +11,10 @@ const AFTER_DECISION = new Set([TOOL, "sql", "task_complete", "store_memory", "v
 const BOUNDARIES = new Set(["session.compaction_start", "session.model_change", "session.truncation",
     "session.context_cleared"]);
 
-export function minTokens(env) {
+// For testing: lowers the model's threshold, never raises it.
+function lowered(env) {
     const value = Number(env.COPILOT_AUTO_COMPACT_MIN_TOKENS);
-    return Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_MIN_TOKENS;
+    return Number.isSafeInteger(value) && value > 0 ? value : Infinity;
 }
 
 function isRoot(event) {
@@ -34,7 +34,8 @@ function tokens(value) {
 }
 
 export function createAutoCompact(getSession, env = process.env) {
-    const threshold = minTokens(env);
+    const override = lowered(env);
+    let windows = readWindows(env);
     let usage;
     let callIds = new Set();
     let blockReasons = [];
@@ -58,13 +59,30 @@ export function createAutoCompact(getSession, env = process.env) {
         }
     }
 
+    // Cache the catalog for the context-advice hook, which cannot call the SDK.
+    async function refreshWindows() {
+        try {
+            const fresh = windowsFromModels((await getSession().rpc.model.list())?.list);
+            if (fresh.size) {
+                windows = fresh;
+                writeWindows(fresh, env);
+            }
+        } catch (error) {
+            await log(`Auto-compact could not cache the context windows: ${error?.message ?? error}`, "warning");
+        }
+    }
+
     function decide(args, invocation) {
+        const window = usage && windows.get(usage.model);
+        const threshold = window && Math.min(thresholds(window.standard).compact, override);
         const observed = usage
             ? `model=${usage.model}, maxPromptTokens=${usage.maxPromptTokens}, inputTokens=${usage.inputTokens}`
             : "メインのエージェントの利用記録なし";
-        if (invocation?.agentId || !callIds.has(invocation?.toolCallId) || !usage || usage.model !== MODEL
-            || !(usage.maxPromptTokens > STANDARD_WINDOW) || !(usage.inputTokens >= threshold)) {
-            return failure(`${TOOL} は、メインのエージェントが ${MODEL} の長文枠を使い、入力が${threshold}トークン以上のときだけ使える。`
+        if (invocation?.agentId || !callIds.has(invocation?.toolCallId) || !window
+            || !(usage.maxPromptTokens > window.standard) || !(usage.inputTokens >= threshold)) {
+            const limit = window ? `既定枠${window.standard}トークンを超える長文枠を使い、入力が${threshold}トークン以上`
+                : "既定枠より大きい長文枠を持つモデルの長文枠を使い、入力が既定枠の約85%以上";
+            return failure(`${TOOL} は、メインのエージェントが${limit}のときだけ使える。`
                 + `観測値: ${observed}。要約は予約していない。必要なら手動の /compact を案内する。`);
         }
         const reason = oneLine(args?.reason);
@@ -182,7 +200,7 @@ export function createAutoCompact(getSession, env = process.env) {
         name: TOOL,
         description: "Decide whether to compact the conversation once this reply ends. "
             + "Call it only when the context-advice hook or the user asks for it, once, as the last tool call after finishing the request. "
-            + `It works only for the main agent in ${MODEL}'s long-context window at ${threshold} input tokens or more.`,
+            + "It works only for the main agent in a long-context window, once the input reaches about 85% of the model's default window.",
         parameters: {
             type: "object",
             properties: {
@@ -205,5 +223,5 @@ export function createAutoCompact(getSession, env = process.env) {
         handler: decide,
     };
 
-    return { tool, handleEvent, pending: () => pending };
+    return { tool, handleEvent, refreshWindows, pending: () => pending };
 }

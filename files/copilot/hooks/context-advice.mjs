@@ -1,15 +1,13 @@
+import { readWindows, thresholds } from "./context-windows.mjs";
 import { mainEvents, runHook, sessionLog } from "./transcript.mjs";
 
-const STANDARD = new Map([["gpt-6.3-astra", 272000], ["claude-opus-5.5", 200000]]);
-const LONG_CONTEXT = new Map([["gpt-6.3-astra", { review: 180000, compact: 230000 }]]);
 const TYPES = /"(?:session\.(?:usage_record|compaction_start|compaction_complete|truncation|context_cleared|model_change|resume|start)|assistant\.message|user\.message|tool\.execution_(?:start|complete)|hook\.end|userPromptSubmitted)"/;
 const RETRY_TYPES = /"(?:user\.message|hook\.end)"/;
 const WORK = new Set(["ask_user", "task", "read_agent", "apply_patch", "edit", "session_store_sql"]);
 const PREFIX = "同じ作業がまだ続く場合だけ、";
 const LONG_REVIEW = "長文枠の必要性を確認する";
-// The auto-compact extension provides this tool; keep the name and thresholds in sync with it.
+// The auto-compact extension provides this tool and shares the thresholds in context-windows.mjs.
 const DECIDE = "decide_compaction";
-const KEEP_MARGIN = 30000;
 const FOCUS = "目的・制約、決定や見送りの理由、検証済みの数値と対象範囲、完了事項・残作業・承認待ち、再取得できない情報から、再開に必要な具体的な論点を選ぶ。";
 const COMPACT_FOCUS = "手動要約を案内するときだけ、今の会話に即して何を残すかを短い日本語の引数にする。" + FOCUS
     + "この返信で /compact に半角スペースと引数を続け、貼り付け用のコードブロックに1行で示す。"
@@ -34,48 +32,43 @@ export function mentionsContextCommand(text) {
     return typeof text === "string" && (COMPACT.test(text) || MODEL.test(text) || NEW.test(text));
 }
 
-function windowAdvice({ model, inputTokens, maxPromptTokens }, oldest, mentionedModel, reviewedLongContext, decision) {
-    const standard = maxPromptTokens === STANDARD.get(model);
-    const longContext = !standard && LONG_CONTEXT.get(model);
-    if (longContext) {
-        const boundary = STANDARD.get(model);
-        const percent = (tokens) => `約${Math.round(tokens * 100 / maxPromptTokens)}%`;
-        if (inputTokens >= longContext.compact) {
-            if (decision?.needsDetails && inputTokens < decision.tokens + KEEP_MARGIN) {
+function windowAdvice({ inputTokens, maxPromptTokens }, window, oldest, mentionedModel, reviewedLongContext, decision) {
+    const percent = (tokens) => `約${Math.round(tokens * 100 / maxPromptTokens)}%`;
+    if (maxPromptTokens > window.standard) {
+        const boundary = window.standard;
+        const { review, compact, margin } = thresholds(boundary);
+        const used = `長文コンテキストの使用量が約${Math.round(inputTokens / 1000)}Kトークン（${percent(inputTokens)}）`;
+        const flatPrice = `既定枠${boundary / 1000}Kを超えても単価は変わらないが、1回あたりの費用は入力量に比例して増える。`;
+        if (inputTokens >= compact) {
+            if (decision?.needsDetails && inputTokens < decision.tokens + margin) {
                 return;
             }
             const remaining = boundary - inputTokens;
-            const billing = remaining > 0
-                ? `長文料金の境界まで約${Math.round(remaining / 1000)}Kトークン。`
-                : `長文料金の境界${boundary / 1000}Kを超えている。`;
+            const billing = !window.priceJump ? flatPrice
+                : remaining > 0 ? `長文料金の境界まで約${Math.round(remaining / 1000)}Kトークン。`
+                    : `長文料金の境界${boundary / 1000}Kを超えている。`;
             const auto = !decision?.failed;
-            return {
-                auto,
-                text: PREFIX + `長文コンテキストの使用量が約${Math.round(inputTokens / 1000)}Kトークン（${percent(inputTokens)}）で、`
-                    + billing + (auto ? AUTO_LONG : MANUAL_LONG),
-            };
+            return { auto, text: PREFIX + used + "で、" + billing + (auto ? AUTO_LONG : MANUAL_LONG) };
         }
-        if (!reviewedLongContext && inputTokens >= longContext.review && oldest < longContext.review) {
-            return { text: PREFIX + `長文コンテキストの使用量が約${Math.round(inputTokens / 1000)}Kトークン（${percent(inputTokens)}）に達した。`
-                + `長文料金の境界は${boundary / 1000}K。${LONG_REVIEW}。これからの作業で以前の会話の逐語的な詳細が必要かを確認する。`
+        if (!reviewedLongContext && inputTokens >= review && oldest < review) {
+            return { text: PREFIX + used + "に達した。"
+                + (window.priceJump ? `長文料金の境界は${boundary / 1000}K。` : flatPrice)
+                + `${LONG_REVIEW}。これからの作業で以前の会話の逐語的な詳細が必要かを確認する。`
                 + "ここでは必要性の確認にとどめ、まだ要約やコマンドを提案しない。" };
         }
         return;
     }
     const growing = inputTokens - oldest >= maxPromptTokens * 0.08;
-    if ((standard && mentionedModel) || inputTokens < maxPromptTokens * (growing ? 0.5 : 0.6)) {
+    if (mentionedModel || inputTokens < maxPromptTokens * (growing ? 0.5 : 0.6)) {
         return;
     }
-    const percent = (tokens) => `約${Math.round(tokens * 100 / maxPromptTokens)}%`;
     const usage = growing
         ? `コンテキストの使用率が直近で${percent(oldest)}から${percent(inputTokens)}に増えた。`
         : `現在のコンテキストの使用率は${percent(inputTokens)}。`;
-    const compact = "要点だけで続けられるなら、区切りのよいところで /compact を実行すると、会話を要約して空きを増やせる。";
-    const options = standard
-        ? "次の二つの選択肢を示す。" + compact
-            + "細かい経緯を参照し続けたいなら、/model で同じモデルのコンテキストサイズを大きくすると、自動要約までの余裕が増える。"
-        : "すでにコンテキストを拡大しているので、手動要約だけを案内する。" + compact;
-    return { text: PREFIX + "使用率と選び方を伝える。短い確認や仕上げだけなら省く。" + usage + options + COMPACT_FOCUS };
+    return { text: PREFIX + "使用率と選び方を伝える。短い確認や仕上げだけなら省く。" + usage + "次の二つの選択肢を示す。"
+        + "要点だけで続けられるなら、区切りのよいところで /compact を実行すると、会話を要約して空きを増やせる。"
+        + "細かい経緯を参照し続けたいなら、/model で同じモデルのコンテキストサイズを大きくすると、自動要約までの余裕が増える。"
+        + COMPACT_FOCUS };
 }
 
 // A stop hook's block reason comes back as a queued user message and runs this hook again.
@@ -94,6 +87,7 @@ function isStopHookRetry(path, prompt) {
 }
 
 function adviceForSession(path, sessionId, afterTool, checkTopic) {
+    const windows = readWindows();
     let latest;
     let oldest;
     let calls = 0;
@@ -123,7 +117,7 @@ function adviceForSession(path, sessionId, afterTool, checkTopic) {
             break;
         }
         if (type === "session.resume" && data.contextTier === "long_context"
-            && latest.maxPromptTokens === STANDARD.get(latest.model)) {
+            && latest.maxPromptTokens <= windows.get(latest.model).standard) {
             checkWindow = false;
         }
         if (type === "user.message") {
@@ -175,9 +169,10 @@ function adviceForSession(path, sessionId, afterTool, checkTopic) {
             continue;
         }
         const u = data.usage;
+        // Models without a larger long-context tier get no advice.
+        const window = windows.get(u.model);
         if (u.accounting?.sourceSessionId !== sessionId || !Number.isSafeInteger(u.inputTokens)
-            || !STANDARD.has(u.model) || !Number.isSafeInteger(u.maxPromptTokens)
-            || u.maxPromptTokens < STANDARD.get(u.model)
+            || !window || !Number.isSafeInteger(u.maxPromptTokens)
             || u.inputTokens < 0 || u.inputTokens > u.maxPromptTokens) {
             break;
         }
@@ -187,7 +182,7 @@ function adviceForSession(path, sessionId, afterTool, checkTopic) {
             break;
         }
         latest ??= u;
-        if (latest.inputTokens < STANDARD.get(latest.model) * 0.5) {
+        if (latest.inputTokens < Math.min(window.standard, latest.maxPromptTokens) * 0.5) {
             return;
         }
         oldest = u.inputTokens;
@@ -198,7 +193,8 @@ function adviceForSession(path, sessionId, afterTool, checkTopic) {
         return;
     }
     const advice = [];
-    const tip = checkWindow && hasWork && windowAdvice(latest, oldest, mentionedModel, reviewedLongContext, decision);
+    const tip = checkWindow && hasWork
+        && windowAdvice(latest, windows.get(latest.model), oldest, mentionedModel, reviewedLongContext, decision);
     if (tip) {
         advice.push(tip.text);
     }

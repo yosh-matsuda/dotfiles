@@ -65,13 +65,13 @@ These rules apply to the conversation only, like the rules above.
     it reports. In a standard window, explain both choices together: if the main points suffice,
     `/compact` summarizes the conversation now to free space. If the next step needs the details,
     `/model` can enlarge the same model's window to delay automatic summarization. In an already
-    enlarged GPT-6.3 Astra window, around 180K consider whether upcoming work needs exact earlier
-    details. Around 230K, after finishing the request, call `decide_compaction` once as the last
-    tool call: choose `compact` with a focus if key decisions suffice, or `keep` with its reason if
-    the details are necessary. After `compact`, tell me in one sentence at the end of the reply that
-    the conversation will be summarized once the reply ends. Compact only through that tool; if it
-    is missing or rejects the call, recommend `/compact` instead. For other enlarged windows,
-    mention only the manual summary. Skip short checks and routine wrap-up.
+    enlarged window, when the hook reports about two thirds of the model's default window, consider
+    whether upcoming work needs exact earlier details. When it reports about 85%, after finishing
+    the request, call `decide_compaction` once as the last tool call: choose `compact` with a focus
+    if key decisions suffice, or `keep` with its reason if the details are necessary. After
+    `compact`, tell me in one sentence at the end of the reply that the conversation will be
+    summarized once the reply ends. Compact only through that tool; if it is missing or rejects the
+    call, recommend `/compact` instead. Skip short checks and routine wrap-up.
 *   When offering `/compact`, give me one copy-ready line in a code block: `/compact` followed by
     a space and a short Japanese instruction naming what to preserve from this conversation.
     Use the hook's criteria to pick what matters for resuming work. Write it in the current reply,

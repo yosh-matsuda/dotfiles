@@ -34,7 +34,7 @@ function fixture(t, setup) {
         db.close();
     }
     const transcriptPath = join(dir, "events.jsonl");
-    return (name, mode, events, fields = {}) => {
+    const run = (name, mode, events, fields = {}) => {
         writeFileSync(transcriptPath, events.map((e) => JSON.stringify(e)).join("\n") + "\n");
         const input = {
             sessionId: "test", transcriptPath, timestamp: Date.now(),
@@ -49,6 +49,8 @@ function fixture(t, setup) {
         });
         return output ? JSON.parse(output) : undefined;
     };
+    run.root = root;
+    return run;
 }
 
 const call = message("", { toolRequests: [request], chunkIndex: 1 });
@@ -191,10 +193,13 @@ test("review long context before the billing boundary and suggest compacting ahe
     assert.equal(check(...crossingPrice, message("要約には /compact を使えるのだ。")), undefined);
     const overBoundary = check(resume, long(280000), review);
     assert.match(overBoundary, /272Kを超えている.*\/compact/);
-    const opus = check(usage(700000, 952000, "claude-opus-5.5"), review);
-    assert.match(opus, /約74%.*\/compact/);
-    assert.match(opus, focusAdvice);
-    assert.doesNotMatch(opus, /\/model|decide_compaction/);
+    const opus = (tokens) => usage(tokens, 952000, "claude-opus-5.5");
+    const opusReview = check(opus(129999), review, opus(130000));
+    assert.match(opusReview, /約130K.*約14%.*既定枠200Kを超えても単価は変わらない.*逐語的な詳細が必要/);
+    assert.doesNotMatch(opusReview, /長文料金|\/compact|decide_compaction/);
+    const opusCompact = check(opus(169999), review, opus(700000));
+    assert.match(opusCompact, /約700K.*約74%.*単価は変わらないが.*入力量に比例.*decide_compaction/);
+    assert.doesNotMatch(opusCompact, /長文料金|\/model/);
 });
 
 function decided(args, success = true) {
@@ -229,6 +234,33 @@ test("ask Astra's long window for one compaction decision and respect the latest
     assert.match(after([...decided(keep("needs_details"), false), ...decided(keep("awaiting_user"))], 235000), /decide_compaction/);
     const child = decided(keep("needs_details")).map((e) => ({ ...e, agentId: "child" }));
     assert.match(after(child, 235000), /decide_compaction/);
+});
+
+test("scale the windows and thresholds to the cached catalog", (t) => {
+    const run = fixture(t);
+    const check = (...events) => run("context-advice", "", events)?.additionalContext;
+    const haiku = (tokens, max = 936000) => usage(tokens, max, "claude-haiku-5.5");
+    const sonnet = (tokens, max = 936000) => usage(tokens, max, "claude-sonnet-5");
+    assert.equal(check(haiku(80000), review), undefined);
+    assert.match(check(usage(700000, 952000, "claude-opus-5.5"), review), /decide_compaction/);
+    mkdirSync(join(run.root, "cache"));
+    writeFileSync(join(run.root, "cache", "context-windows.json"), JSON.stringify({ models: {
+        "claude-haiku-5.5": { standard: 100000, priceJump: true },
+        "claude-sonnet-5": { standard: 200000, priceJump: false },
+        "broken": { standard: "200000", priceJump: false },
+    } }));
+    assert.match(check(haiku(60000, 100000), review), /約60%.*\/compact.*\/model/);
+    assert.match(check(sonnet(98000, 190000), review, sonnet(115000, 190000)), /約52%から約61%.*\/model/);
+    assert.equal(check(haiku(69999), review), undefined);
+    assert.match(check(haiku(69999), review, haiku(70000)), /約70K.*長文料金の境界は100K/);
+    assert.match(check(haiku(80000), review), /約80K.*長文料金の境界まで約20K.*decide_compaction/);
+    const needsDetails = decided({ action: "keep", reason: "判断", keep_reason: "needs_details" });
+    const kept = (tokens) => check(sonnet(165000), review, sonnet(170000), ...needsDetails, sonnet(171000), user, review, sonnet(tokens));
+    assert.equal(kept(189999), undefined);
+    assert.match(kept(190000), /単価は変わらないが.*decide_compaction/);
+    for (const model of ["gpt-6.3-astra", "claude-opus-5.5", "broken"]) {
+        assert.equal(check(usage(700000, 952000, model), review), undefined);
+    }
 });
 
 test("skip a stop hook's retry of the reply", (t) => {
