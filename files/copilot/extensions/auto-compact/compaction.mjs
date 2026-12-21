@@ -1,9 +1,8 @@
 // Let the main agent decide whether to compact in a long-context window before the default window fills.
 // The agent writes the focus; this module compacts once the session goes idle.
-import { mergeWindows, readWindows, thresholds, writeWindows } from "../../hooks/context-windows.mjs";
+import { MAX_FOCUS, mergeWindows, readWindows, thresholds, writeWindows } from "../../hooks/context-windows.mjs";
 
 export const TOOL = "decide_compaction";
-const MAX_FOCUS = 400;
 const KEEP_REASONS = ["needs_details", "awaiting_user", "work_ending", "unclear"];
 // Tools that may follow the decision without making it stale.
 const AFTER_DECISION = new Set([TOOL, "sql", "task_complete", "store_memory", "vote_memory",
@@ -39,6 +38,7 @@ export function createAutoCompact(getSession, env = process.env) {
     let callIds = new Set();
     let blockReasons = [];
     let pending;
+    let focusRetry;
     let users = 0;
     let turns = 0;
 
@@ -72,27 +72,37 @@ export function createAutoCompact(getSession, env = process.env) {
         }
     }
 
+    function reject(why) {
+        return failure(why + (pending
+            ? "要約は予約済み。今の予約を維持し、再試行も手動の案内もしない。"
+            : "要約は予約していない。再試行せず、要約の条件を満たす場合だけ手動の /compact を案内する。"));
+    }
+
     function decide(args, invocation) {
+        const mainCall = !invocation?.agentId && callIds.has(invocation?.toolCallId);
+        const retry = focusRetry;
+        // The next main-agent decision consumes the retry even if validation fails.
+        if (mainCall && retry === "requested") {
+            focusRetry = "used";
+        }
         // Read the cache on each call, as the hook does, so both judge the window from the same file.
         const window = usage && readWindows(env).get(usage.model);
         const threshold = window && Math.min(thresholds(window.standard).compact, override);
         const observed = usage
             ? `model=${usage.model}, maxPromptTokens=${usage.maxPromptTokens}, inputTokens=${usage.inputTokens}`
             : "メインのエージェントの利用記録なし";
-        if (invocation?.agentId || !callIds.has(invocation?.toolCallId) || !window
-            || !(usage.maxPromptTokens > window.standard) || !(usage.inputTokens >= threshold)) {
+        if (!mainCall || !window || !(usage.maxPromptTokens > window.standard) || !(usage.inputTokens >= threshold)) {
             const limit = window ? `既定枠${window.standard}トークンを超える長文枠を使い、入力が${threshold}トークン以上`
                 : "既定枠より大きい長文枠を持つモデルの長文枠を使い、入力が既定枠の約85%以上";
-            return failure(`${TOOL} は、メインのエージェントが${limit}のときだけ使える。`
-                + `観測値: ${observed}。要約は予約していない。必要なら手動の /compact を案内する。`);
+            return reject(`${TOOL} は、メインのエージェントが${limit}のときだけ使える。観測値: ${observed}。`);
         }
         const reason = oneLine(args?.reason);
         if (!reason) {
-            return failure("reason に判断の理由を短い日本語で書いて、もう一度呼ぶ。");
+            return reject("reason に判断の理由が必要。");
         }
         if (args.action === "keep") {
             if (!KEEP_REASONS.includes(args.keep_reason)) {
-                return failure(`keep では keep_reason に ${KEEP_REASONS.join("、")} のいずれかを指定して、もう一度呼ぶ。`);
+                return reject(`keep では keep_reason に ${KEEP_REASONS.join("、")} のいずれかが必要。`);
             }
             const replaced = Boolean(pending);
             pending = undefined;
@@ -100,11 +110,23 @@ export function createAutoCompact(getSession, env = process.env) {
             return (replaced ? "前の要約の予約を取り消した。" : "") + "要約しない判断を記録した。返信でこの判断に触れなくてよい。";
         }
         if (args.action !== "compact") {
-            return failure("action には compact か keep を指定して、もう一度呼ぶ。");
+            return reject("action には compact か keep が必要。");
+        }
+        if (retry === "used") {
+            return reject("この返信での再試行は終了した。");
         }
         const focus = oneLine(args.focus);
-        if (!focus || focus.length > MAX_FOCUS) {
-            return failure(`compact では focus に残す論点を${MAX_FOCUS}文字以内の日本語で書いて、もう一度呼ぶ。`);
+        if (!focus) {
+            return reject("compact では focus に要約の指示が必要。");
+        }
+        if (focus.length > MAX_FOCUS) {
+            const why = `focus は${focus.length}文字で、上限の${MAX_FOCUS}文字を超えている。`;
+            if (retry === "requested" || pending) {
+                return reject(why);
+            }
+            focusRetry = "requested";
+            return failure(why + "要約はまだ予約していない。要点を残して focus を短く書き直し、"
+                + `同じ返信で ${TOOL} を action=compact のまま1回だけ再試行する。`);
         }
         pending = { focus, tokens: usage.inputTokens };
         void log(`Auto-compact scheduled after this reply: ${reason}`);
@@ -157,6 +179,9 @@ export function createAutoCompact(getSession, env = process.env) {
         if (!type || !isRoot(event)) {
             return;
         }
+        if (focusRetry === "requested" && (type === "session.idle" || BOUNDARIES.has(type))) {
+            focusRetry = "used";
+        }
         if (type === "session.idle") {
             return compactWhenIdle(data);
         }
@@ -184,6 +209,7 @@ export function createAutoCompact(getSession, env = process.env) {
             const retry = content && blockReasons.some((reason) => content.includes(reason));
             blockReasons = [];
             if (!retry) {
+                focusRetry = undefined;
                 cancel("a new message arrived");
             }
         } else if (type === "tool.execution_start") {
@@ -201,7 +227,8 @@ export function createAutoCompact(getSession, env = process.env) {
     const tool = {
         name: TOOL,
         description: "Decide whether to compact the conversation once this reply ends. "
-            + "Call it only when the context-advice hook or the user asks for it, once, as the last tool call after finishing the request. "
+            + "Call it only when the context-advice hook or the user asks, once as the last tool after finishing the request. "
+            + "Only if the tool asks you to shorten an overlong focus, rewrite it and retry compact once in the same reply. "
             + "It works only for the main agent in a long-context window, once the input reaches about 85% of the model's default window.",
         parameters: {
             type: "object",

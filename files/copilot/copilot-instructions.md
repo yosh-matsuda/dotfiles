@@ -74,10 +74,12 @@ These rules apply to the conversation only, like the rules above.
     wrap-up.
 *   When the hook asks for a decision at about 85% of the default window, finish the request and
     call `decide_compaction` once as the last tool call. Choose `keep` with the reason, or `compact`
-    with a short Japanese focus using the hook's criteria. After `compact`, tell me in one sentence
-    at the end of the reply that the conversation will be summarized once the reply ends. Compact
-    only through that tool. If it is missing or rejects the call, apply the same criteria before
-    recommending `/compact`.
+    with a Japanese focus of up to 400 characters using the hook's criteria. Only if the tool asks
+    you to shorten an overlong focus, rewrite it and retry `compact` once in the same reply.
+    Only after scheduling succeeds, tell me in one sentence at the end of the reply that the
+    conversation will be summarized once the reply ends. Compact only through that tool. If it is
+    missing or the call fails with no retry left and nothing scheduled, apply the same criteria
+    before recommending `/compact`.
 *   When recommending `/compact`, give me one copy-ready line in a code block: `/compact` followed by
     a space and a short Japanese instruction naming what to preserve from this conversation.
     Use the hook's criteria to pick what matters for resuming work. Write it in the current reply,

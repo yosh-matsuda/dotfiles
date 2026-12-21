@@ -225,14 +225,14 @@ test("review long context before the billing boundary and suggest compacting ahe
     assert.doesNotMatch(opusCompact, /長文料金|\/model/);
 });
 
-function decided(args, success = true) {
+function decided(args, success = true, toolCallId = "decide") {
     return [
-        { type: "tool.execution_start", data: { toolName: "decide_compaction", toolCallId: "decide", arguments: args } },
-        { type: "tool.execution_complete", data: { toolCallId: "decide", success } },
+        { type: "tool.execution_start", data: { toolName: "decide_compaction", toolCallId, arguments: args } },
+        { type: "tool.execution_complete", data: { toolCallId, success } },
     ];
 }
 
-test("ask Astra's long window for one compaction decision and respect the latest result", (t) => {
+test("allow one focus rewrite in Astra's long window and respect the latest decision", (t) => {
     const run = fixture(t);
     const check = (events, fields) => run("context-advice", "", events, fields)?.additionalContext;
     const long = (tokens) => usage(tokens, 922000);
@@ -240,8 +240,10 @@ test("ask Astra's long window for one compaction decision and respect the latest
     const auto = check(reached);
     checkCompaction(auto);
     assert.match(auto, /約230K.*最後のツール呼び出しとして decide_compaction を1回.*原則は keep/);
-    assert.match(auto, /needs_details.*awaiting_user.*work_ending.*unclear.*compact.*focus.*一文で伝え、コマンド名は書かない/);
-    assert.match(auto, /使用量の説明は書かない.*無いか拒否された場合だけ.*\/compact/);
+    assert.match(auto, /needs_details.*awaiting_user.*work_ending.*unclear.*compact.*focus.*400文字以内/);
+    assert.match(auto, /文字数超過.*場合だけ.*短く.*1回だけ再試行/);
+    assert.match(auto, /予約できた場合だけ.*一文で伝え、コマンド名は書かない/);
+    assert.match(auto, /使用量の説明は書かない.*再試行.*失敗.*手動.*\/compact/);
     assert.doesNotMatch(auto, /自動変更もしない|段落を分けて/);
     assert.match(check(reached, { prompt: "続けて" }), /別件なら \/new だけを案内して decide_compaction は呼ばない/);
 
@@ -256,6 +258,11 @@ test("ask Astra's long window for one compaction decision and respect the latest
     checkCompaction(rejected);
     assert.match(rejected, /場合だけ \/compact を勧め.*長文枠を維持.*勝手に要約.*\/compact に半角スペース.*自動変更もしない/s);
     assert.doesNotMatch(rejected, /decide_compaction/);
+    const overlong = decided({ action: "compact", focus: "あ".repeat(421) }, false, "first");
+    const corrected = decided({ action: "compact", focus: "条件を残す" }, true, "retry");
+    assert.match(after([...overlong, ...corrected], 235000), /decide_compaction/);
+    assert.doesNotMatch(after([...overlong, ...decided({ action: "compact", focus: "あ".repeat(401) }, false)], 235000),
+        /decide_compaction|再試行/);
     assert.match(after([...decided(keep("needs_details"), false), ...decided(keep("awaiting_user"))], 235000), /decide_compaction/);
     const child = decided(keep("needs_details")).map((e) => ({ ...e, agentId: "child" }));
     assert.match(after(child, 235000), /decide_compaction/);

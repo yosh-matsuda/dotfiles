@@ -47,6 +47,11 @@ function setup({ env = {}, mode = "interactive", queue = {}, compact, models } =
 const compact = { action: "compact", reason: "要点で続けられる", focus: "配備済みの対象と承認待ちを残す" };
 const idle = (s, data = { mode: "interactive" }) => s.emit("session.idle", data);
 
+function requestCompact(s, id, focus) {
+    s.request(id);
+    return s.decide({ ...compact, focus }, id);
+}
+
 test("accept a root decision in a long window at the threshold and compact once at idle", async () => {
     const s = setup();
     s.usage(230000);
@@ -164,16 +169,69 @@ test("validate the arguments and let keep replace a scheduled compaction", () =>
     for (const args of [
         { action: "keep", reason: "詳細が要る" },
         { action: "compact", reason: "要点で足りる" },
-        { action: "compact", reason: "要点で足りる", focus: "あ".repeat(401) },
+        { ...compact, focus: " \n " },
         { action: "later", reason: "迷う" },
-        { action: "compact", focus: "残す" },
+        { action: "compact", focus: "あ".repeat(421) },
     ]) {
-        assert.equal(s.decide(args).resultType, "failure");
+        const result = s.decide(args);
+        assert.equal(result.resultType, "failure");
+        assert.match(result.textResultForLlm, /再試行せず.*\/compact/);
     }
     assert.match(s.decide({ ...compact, focus: " 決定事項を\n残す " }), /予約/);
     assert.equal(s.auto.pending().focus, "決定事項を 残す");
     assert.match(s.decide({ action: "keep", reason: "詳細が要る", keep_reason: "needs_details" }), /取り消した/);
     assert.equal(s.auto.pending(), undefined);
+});
+
+test("retry an overlong focus once and compact only the rewritten focus at idle", async () => {
+    const s = setup();
+    s.usage(288012);
+    const first = requestCompact(s, "first", ` ${"あ".repeat(421)}\n`);
+    assert.equal(first.resultType, "failure");
+    assert.match(first.textResultForLlm, /421文字.*400文字.*focus.*短く.*1回だけ再試行/);
+    assert.doesNotMatch(first.textResultForLlm, /\/compact/);
+    assert.equal(s.auto.pending(), undefined);
+
+    s.emit("assistant.turn_start");
+    s.usage(288382);
+    const focus = "い".repeat(396) + " 例外も";
+    assert.match(requestCompact(s, "retry", focus.replace(" ", " \n ")), /予約/);
+    const extra = requestCompact(s, "extra", compact.focus);
+    assert.equal(extra.resultType, "failure");
+    assert.match(extra.textResultForLlm, /予約済み/);
+    assert.doesNotMatch(extra.textResultForLlm, /\/compact/);
+    assert.deepEqual(s.calls, []);
+    await idle(s);
+    assert.deepEqual(s.calls, [{ customInstructions: focus }]);
+});
+
+test("stop after a failed focus retry until a new user request", async () => {
+    const s = setup();
+    s.usage(240000);
+    const long = "あ".repeat(401);
+    s.request("invalid");
+    const invalid = s.decide({ action: "compact", focus: long }, "invalid");
+    assert.match(invalid.textResultForLlm, /reason に判断の理由が必要.*再試行せず/);
+    assert.match(requestCompact(s, "first-again", long).textResultForLlm, /1回だけ再試行/);
+    s.emit("user.message", { content: "もう一つの依頼" });
+    s.usage(240500);
+    assert.match(requestCompact(s, "first", long).textResultForLlm, /1回だけ再試行/);
+    await s.emit("session.idle", {}, { agentId: "child" });
+    s.emit("assistant.turn_start");
+    s.usage(241000);
+    const retry = requestCompact(s, "retry", long);
+    assert.equal(retry.resultType, "failure");
+    assert.match(retry.textResultForLlm, /401文字.*400文字.*再試行せず.*\/compact/);
+    const reason = "返信を日本語で書き直す。";
+    s.emit("hook.end", { hookType: "agentStop", output: { decision: "block", reason } });
+    s.emit("user.message", { content: reason, delivery: "queued" });
+    assert.equal(requestCompact(s, "extra", compact.focus).resultType, "failure");
+    await idle(s);
+    assert.deepEqual(s.calls, []);
+
+    s.emit("user.message", { content: "次の依頼" });
+    s.usage(242000);
+    assert.match(requestCompact(s, "next", long).textResultForLlm, /1回だけ再試行/);
 });
 
 test("cancel on new input, further work or a context boundary, but not on a stop-hook retry", async () => {

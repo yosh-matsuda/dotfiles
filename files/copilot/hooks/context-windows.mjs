@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
+export const MAX_FOCUS = 400;
 const STEP = 10000;
 // The 10K-step thresholds need a default window of at least 100K.
 const MIN_STANDARD = 100000;

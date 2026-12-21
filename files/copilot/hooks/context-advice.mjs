@@ -1,4 +1,4 @@
-import { readWindows, thresholds } from "./context-windows.mjs";
+import { MAX_FOCUS, readWindows, thresholds } from "./context-windows.mjs";
 import { mainEvents, runHook, sessionLog } from "./transcript.mjs";
 
 const TYPES = /"(?:session\.(?:usage_record|compaction_start|compaction_complete|truncation|context_cleared|model_change|resume|start)|assistant\.message|user\.message|tool\.execution_(?:start|complete)|hook\.end|userPromptSubmitted)"/;
@@ -22,10 +22,11 @@ const MANUAL_LONG = "要約の条件を満たす場合だけ /compact を勧め�
 const AUTO_LONG = `依頼への対応を終えたら、最後のツール呼び出しとして ${DECIDE} を1回呼び、この区切りで要約するかを判断する。`
     + "原則は keep。履歴が必要なら needs_details、ユーザーの回答を待つなら awaiting_user、"
     + "作業がここで終わるなら work_ending、判断できなければ unclear を選ぶ。"
-    + "要約の条件を満たす場合だけ action を compact にし、focus に今の会話に即した要約の指示を短い日本語で書く。"
-    + "compact を選んだら、返信の最後に、応答の終了後に会話を自動で要約することを一文で伝え、コマンド名は書かない。"
+    + `要約の条件を満たす場合だけ action を compact にし、focus に今の会話に即した要約の指示を${MAX_FOCUS}文字以内の日本語で書く。`
+    + `初回の focus の文字数超過で書き直しを求められた場合だけ、要点を残して短く書き直し、同じ返信で ${DECIDE} を1回だけ再試行する。`
+    + "予約できた場合だけ、返信の最後に、応答の終了後に会話を自動で要約することを一文で伝え、コマンド名は書かない。"
     + "使用量の説明は書かない。"
-    + `${DECIDE} が無いか拒否された場合だけ、次の手動案内に切り替える。` + MANUAL_LONG;
+    + `${DECIDE} が無い場合、ほかの理由で拒否された場合、再試行に失敗した場合は、予約がなければ次の手動案内に切り替える。` + MANUAL_LONG;
 const SAMPLE = 16;
 const NOTIFICATION = /^\s*<system_notification>/;
 const COMPACT = /(?<![\w./-])\/compact(?![\w./-])/;
