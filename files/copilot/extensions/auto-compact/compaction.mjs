@@ -234,18 +234,24 @@ export function createAutoCompact(getSession, env = process.env) {
             type: "object",
             properties: {
                 action: { type: "string", enum: ["compact", "keep"],
-                    description: "Prefer keep. Choose compact only at a natural break in ongoing work when the summary "
-                        + "and available files suffice to make the same decisions in the next step." },
+                    description: "Prefer keep. Choose compact only when the user's request moves to a new topic or the next stage, "
+                        + "that stage's work or awaited answer continues after this reply, and the summary and available files "
+                        + "suffice to make the same decisions in the next step. Record the new stage in TODOs or a file first." },
                 reason: { type: "string", description: "One short Japanese sentence on why" },
                 keep_reason: { type: "string", enum: KEEP_REASONS,
-                    description: "Required for keep: needs_details for ongoing comparisons or investigations, "
+                    description: "Required for keep: needs_details for ongoing comparisons, investigations or discussions, "
                         + "or when the next step needs conditions, exceptions, dependencies, earlier reasoning, "
                         + "exact text or evidence that is hard or costly to recover; "
-                        + "awaiting_user when waiting for the user's answer, work_ending when the work ends here, "
+                        + "awaiting_user when waiting for the user's answer in the middle of a discussion, "
+                        + "work_ending when the requested work ends here, even if the reply recommends a follow-up, "
                         + "unclear when you cannot judge" },
                 focus: { type: "string",
                     description: `Required for compact: a short Japanese instruction, up to ${MAX_FOCUS} characters, `
-                        + "naming what the next step needs, including relevant conditions, evidence and sources. No secrets." },
+                        + "in this priority: the latest request's intent, constraints, corrections and approved scope; "
+                        + "the last proposal, answers and open questions; the new work's goal and next action; "
+                        + "where the earlier work resumes; key past decisions with sources such as commits, files, times "
+                        + "and searchable terms. Point to TODOs and files instead of copying them. "
+                        + "To fit the limit, cut past decisions first, then the resume point. No secrets." },
             },
             required: ["action", "reason"],
             additionalProperties: false,

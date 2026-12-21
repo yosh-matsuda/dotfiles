@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse, runHook, sessionLog, turnEvents } from "./transcript.mjs";
-import { contextAdvice, mentionsContextCommand } from "./context-advice.mjs";
+import { compactionReference, contextAdvice, mentionsContextCommand } from "./context-advice.mjs";
 
 const DONE = /\bupdate\s+todos\s+set\b[^;]*?\bstatus\s*=\s*['"]done['"]/i;
 const OPEN = /未\s*(?:送信|配備|反映|公開|提出|適用|デプロイ|push)|(?:送信|配備|反映|公開|提出|適用|デプロイ|push)(?:は|を)?(?:まだ)?していな|\bnot (?:yet )?(?:pushed|deployed|published|sent|submitted)\b/i;
@@ -89,8 +89,9 @@ export function todoReminder(input) {
         return;
     }
     let resumed = false;
+    const path = sessionLog(input);
     try {
-        resumed = afterCompaction(sessionLog(input), input.toolCallId ?? input.tool_use_id);
+        resumed = afterCompaction(path, input.toolCallId ?? input.tool_use_id);
     } catch (error) {
         if (!["ENOENT", "EACCES", "EPERM"].includes(error.code)) {
             throw error;
@@ -112,7 +113,7 @@ export function todoReminder(input) {
         }
     }
     return {
-        additionalContext: (resumed ? "圧縮前後の依頼と実行結果を照合し、済んだ操作を繰り返さない。" : "")
+        additionalContext: (resumed ? "圧縮前後の依頼と実行結果を照合し、済んだ操作を繰り返さない。" + compactionReference(path) : "")
             + (state?.remaining ? "完了したTODOに依存する未完了の作業がある。" : "")
             + (state?.approval ? "承認待ちの記録がある。何を誰が承認し、その後誰が何をするか明示する。" : "")
             + "今回の完了条件を確認する。承認済みの工程は続け、判断が必要なら ask_user で確認する。"

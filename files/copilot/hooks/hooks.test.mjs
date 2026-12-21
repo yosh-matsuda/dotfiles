@@ -167,10 +167,12 @@ function checkRetention(advice) {
 
 function checkCompaction(advice) {
     checkRetention(advice);
-    assert.match(advice, /回答待ち.*作業終了.*判断に迷う場合.*履歴を残す/);
-    assert.match(advice, /自然な区切り.*要約と手元のファイル.*同じ判断.*場合だけ/);
+    assert.match(advice, /作業を終えて次の依頼を待つ返信.*次の作業を勧めただけ.*追加修正.*寄り道.*議論の途中の回答待ち.*判断に迷う場合.*履歴を残す/);
+    assert.match(advice, /依頼が新しい話題や次の段階に移り.*作業や回答待ちが返信の後も続き.*要約と手元のファイル.*同じ判断.*場合だけ.*1回の返信で終えた.*作業終了/);
+    assert.match(advice, /要約の前に.*目的・範囲・手順を TODO かファイルに記録.*未承認の提案は承認待ち/);
+    assert.match(advice, /①最新の依頼の意図・制約・訂正・承認範囲.*②直前の提案.*③新しい作業の目的.*④元の作業の再開点.*⑤過去の重要な決定.*参照先/);
     assert.match(advice, /実施済み・提案・未確認.*条件.*例外.*境界値.*仮説.*検証結果/);
-    assert.match(advice, /数値.*期間・母数・単位・比較対象.*参照先.*秘密情報/);
+    assert.match(advice, /数値.*期間・母数・単位・比較対象.*TODO やファイルにある内容.*参照先だけ.*秘密情報/);
 }
 
 test("consider growth and recent work, not high usage alone", (t) => {
@@ -240,7 +242,8 @@ test("allow one focus rewrite in Astra's long window and respect the latest deci
     const auto = check(reached);
     checkCompaction(auto);
     assert.match(auto, /約230K.*最後のツール呼び出しとして decide_compaction を1回.*原則は keep/);
-    assert.match(auto, /needs_details.*awaiting_user.*work_ending.*unclear.*compact.*focus.*400文字以内/);
+    assert.match(auto, /needs_details.*議論の途中.*awaiting_user.*work_ending.*unclear.*compact.*focus.*400文字以内/);
+    assert.match(auto, /400文字に収まらなければ⑤、④の順に削る/);
     assert.match(auto, /文字数超過.*場合だけ.*短く.*1回だけ再試行/);
     assert.match(auto, /予約できた場合だけ.*一文で伝え、コマンド名は書かない/);
     assert.match(auto, /使用量の説明は書かない.*再試行.*失敗.*手動.*\/compact/);
@@ -249,8 +252,20 @@ test("allow one focus rewrite in Astra's long window and respect the latest deci
 
     const after = (decision, tokens) => check([...reached, ...decision, long(232000), user, review, long(tokens)]);
     const keep = (keep_reason) => ({ action: "keep", reason: "判断", keep_reason });
-    assert.equal(after(decided(keep("needs_details")), 259999), undefined);
-    assert.match(after(decided(keep("needs_details")), 260000), /decide_compaction/);
+    // Within the margin after needs_details, only a move to the next stage calls the tool, and only to compact.
+    const nextStage = after(decided(keep("needs_details")), 259999);
+    checkCompaction(nextStage);
+    assert.match(nextStage, /約260K.*前回の decide_compaction では履歴を残す.*新しい話題や次の段階に移り.*場合だけ.*action=compact で1回.*keep を選ぶためには呼ばない/);
+    assert.match(nextStage, /400文字以内.*1回だけ再試行.*予約できた場合だけ.*手動案内/);
+    assert.match(nextStage, /継続作業に該当する場合だけ従う。作業を止めない。$/);
+    assert.doesNotMatch(nextStage, /原則は keep|awaiting_user/);
+    const full = after(decided(keep("needs_details")), 260000);
+    assert.match(full, /原則は keep/);
+    assert.doesNotMatch(full, /前回の decide_compaction/);
+    const todo = (...shown) => run("handoff", "", [...reached, ...decided(keep("needs_details")), long(232000), user,
+        ...shown, review, long(259999)], { toolName: "sql", toolArgs: { query } }).additionalContext;
+    assert.match(todo(), /完了条件.*\n.*前回の decide_compaction/);
+    assert.doesNotMatch(todo({ type: "hook.end", data: { output: { additionalContext: nextStage } } }), /decide_compaction/);
     for (const decision of [decided(keep("awaiting_user")), decided({ action: "compact", focus: "残す" })]) {
         assert.match(after(decision, 235000), /decide_compaction/);
     }
@@ -288,8 +303,8 @@ test("scale the windows and thresholds to the cached catalog", (t) => {
     assert.match(check(haiku(80000), review), /約80K.*長文料金の境界まで約20K.*decide_compaction/);
     const needsDetails = decided({ action: "keep", reason: "判断", keep_reason: "needs_details" });
     const kept = (tokens) => check(sonnet(165000), review, sonnet(170000), ...needsDetails, sonnet(171000), user, review, sonnet(tokens));
-    assert.equal(kept(189999), undefined);
-    assert.match(kept(190000), /単価は変わらないが.*decide_compaction/);
+    assert.match(kept(189999), /前回の decide_compaction.*action=compact/);
+    assert.match(kept(190000), /単価は変わらないが.*原則は keep/);
     for (const model of ["gpt-6.3-astra", "claude-opus-5.5", "broken"]) {
         assert.equal(check(usage(700000, 952000, model), review), undefined);
     }
@@ -359,14 +374,21 @@ test("do not reuse stale measurements or repeat recent advice", (t) => {
         usage(180000, 272000, "other"), usage(180000, 272000, "gpt-6.3-astra", "fork"),
         { type: "session.model_change", data: { contextTier: "long_context" } },
         { type: "session.resume", data: { selectedModel: "claude-opus-5.5" } },
-        { type: "session.compaction_start", data: {} },
-        { type: "session.compaction_complete", data: { success: true } },
         { type: "session.truncation", data: {} },
         { type: "session.context_cleared", data: {} },
         message("次は /model で長文枠を選べるのだ。"),
         message("次は /model で長文枠を選べるのだ。", { toolRequests: [request] }),
     ]) {
         assert.equal(run("context-advice", "", [...events, boundary]), undefined);
+    }
+    // A compaction also resets the window, leaving only the reminder to look up what the summary lacks.
+    for (const boundary of [
+        { type: "session.compaction_start", data: {} },
+        { type: "session.compaction_complete", data: { success: true } },
+    ]) {
+        const reference = run("context-advice", "", [...events, boundary]).additionalContext;
+        assert.match(reference, /^要約に無い条件/);
+        assert.doesNotMatch(reference, /\/model|\/compact/);
     }
     const notAdvice = [message("結果は [zip](/dir/model-benchmark.zip) と [log](/compact.log) と https://example.org/models にあるのだ。"),
         { type: "hook.end", data: { output: advice } }, user];
@@ -391,7 +413,7 @@ test("reconsider the active window after expansion and successful compaction", (
     assert.match(check(...high), /\/compact/);
     const completed = [...high, message("要約には /compact を使えるのだ。"),
         { type: "session.compaction_complete", data: { success: true } }];
-    assert.equal(check(...completed, usage(200000, 922000), review), undefined);
+    assert.doesNotMatch(check(...completed, usage(200000, 922000), review), /\/compact/);
     assert.match(check(...completed, ...high), /\/compact/);
 });
 
@@ -402,7 +424,87 @@ test("cancelled compaction keeps the window, but pending compaction does not pro
     const cancelled = { type: "session.compaction_complete", data: { ...attempt, success: false } };
     const before = [usage(175000), review, start];
     assert.match(run("context-advice", "", [...before, cancelled]).additionalContext, /\/model/);
-    assert.equal(run("context-advice", "", [...before, usage(190000), review]), undefined);
+    assert.doesNotMatch(run("context-advice", "", [...before, cancelled]).additionalContext, /要約に無い/);
+    assert.doesNotMatch(run("context-advice", "", [...before, usage(190000), review]).additionalContext, /\/model|\/compact/);
+});
+
+test("judge the window right after a resume from the latest resumed model and tier", (t) => {
+    const run = fixture(t);
+    const prompt = "次はどうする？";
+    const check = (...events) => run("context-advice", "", events, { prompt })?.additionalContext;
+    const long = (tokens) => usage(tokens, 922000);
+    const resume = (selectedModel, contextTier = "long_context") => (
+        { type: "session.resume", data: { selectedModel, contextTier } });
+    const submitted = { type: "hook.start", data: { hookType: "userPromptSubmitted", input: { prompt } } };
+    const before = [long(300000), review, long(312656)];
+    assert.match(check(...before, resume("gpt-6.3-astra"), submitted), /約313K.*原則は keep/);
+    assert.match(check(...before, resume("auto", null), resume("gpt-6.3-astra"), submitted), /原則は keep/);
+    // An automatic model choice may switch models, so it stays conservative.
+    for (const latest of [resume("auto", null), resume("auto"), resume(undefined), resume("claude-opus-5.5")]) {
+        assert.equal(check(...before, resume("gpt-6.3-astra"), latest, submitted), undefined);
+    }
+    const changed = { type: "session.model_change", data: { contextTier: "long_context" } };
+    assert.equal(check(...before, resume("gpt-6.3-astra"), changed, submitted), undefined);
+    // An explicit model without a tier resumes in its default window.
+    const mismatched = check(...before, resume("gpt-6.3-astra", null), submitted);
+    assert.match(mismatched, /\/new/);
+    assert.doesNotMatch(mismatched, /decide_compaction|\/compact|\/model/);
+    assert.match(check(usage(190000), review, resume("gpt-6.3-astra", null), submitted), /約70%.*\/compact.*\/model/);
+    assert.doesNotMatch(check(usage(190000), review, resume("gpt-6.3-astra"), submitted), /\/compact|\/model/);
+});
+
+test("remind once after a compaction how to look up what the summary lacks", (t) => {
+    const run = fixture(t);
+    const check = (events, fields = { prompt: "続けて" }) => run("context-advice", "", events, fields)?.additionalContext;
+    const attempt = (id, success = true) => [
+        { type: "session.compaction_start", data: { compactionAttemptId: id } },
+        { type: "session.compaction_complete", data: { compactionAttemptId: id, success } },
+    ];
+    const typed = { type: "user.message", data: { content: "続けて" } };
+    const reply = message("要約後の返信なのだ。");
+    const high = [usage(600000, 922000), review];
+    const compacted = [...high, ...attempt("first")];
+    const reference = check(compacted);
+    assert.match(reference, /^要約に無い条件・例外・原文・承認範囲が今回の依頼に必要なら.*推測せずに確かめる/);
+    assert.match(reference, /session_store_sql.*依頼・最終返信・要約だけ.*直近の会話はまだ無い.*MATCH でなく LIKE.*ILIKE/);
+    assert.ok(reference.includes(`${join(run.root, "session-state", "test", "events.jsonl")} を grep や jq`));
+    const shown = { type: "hook.end", data: { output: { additionalContext: reference } } };
+    assert.equal(check([...compacted, shown, typed, reply]), undefined);
+    assert.match(check([...compacted, ...attempt("failed", false)]), /^要約に無い条件/);
+    assert.doesNotMatch(check([...high, ...attempt("failed", false)]), /要約に無い/);
+    // A prompt during a compaction gets it once, and so does the reply to the prompt that preceded a model switch's compaction.
+    const [start, complete] = attempt("second");
+    assert.match(check([...high, start]), /^要約に無い条件/);
+    assert.equal(check([...high, start, shown, typed, complete, reply]), undefined);
+    const other = { type: "hook.end", data: { output: { additionalContext: "別の案内" } } };
+    assert.match(check([...high, other, typed, start, complete, reply]), /^要約に無い条件/);
+    const sessionStart = { type: "session.start", data: {} };
+    const truncation = { type: "session.truncation", data: {} };
+    const olderMessages = Array(4).fill(typed);
+    assert.match(check([sessionStart, ...olderMessages, complete]), /^要約に無い条件/);
+    assert.match(check([sessionStart, start, truncation, complete]), /^要約に無い条件/);
+    const earlierMark = { type: "hook.end", data: { output: { additionalContext: reference } } };
+    assert.match(check([sessionStart, earlierMark, complete]), /^要約に無い条件/);
+    const failedId = { type: "session.compaction_complete", data: { compactionAttemptId: "failed", success: false } };
+    assert.equal(check([
+        { type: "session.compaction_start", data: { compactionAttemptId: "orphan" } },
+        failedId,
+    ]), undefined);
+    const olderSuccess = [
+        { type: "session.compaction_start", data: { compactionAttemptId: "success" } },
+        { type: "session.compaction_complete", data: { compactionAttemptId: "success", success: true } },
+        failedId,
+    ];
+    assert.match(check([...olderSuccess]), /^要約に無い条件/);
+    // Notifications get no reminder and do not use up the three prompts.
+    assert.equal(check(compacted, { prompt: "<system_notification>\nAgent finished\n</system_notification>" }), undefined);
+    const notified = { type: "system.notification", data: {} };
+    assert.match(check([...compacted, ...Array(3).fill([typed, reply]).flat(), notified, reply]), /^要約に無い条件/);
+    assert.equal(check([...compacted, ...Array(4).fill([typed, reply]).flat()]), undefined);
+    assert.equal(check([...compacted, { type: "session.context_cleared", data: {} }]), undefined);
+    // TODO checks leave it to handoff.mjs, which marks it for the next prompt.
+    const done = { toolName: "sql", toolArgs: { query } };
+    assert.doesNotMatch(run("handoff", "", [...compacted, typed, ...high], done).additionalContext, /要約に無い/);
 });
 
 test("add advice at a TODO transition without replacing the handoff", (t) => {
@@ -433,7 +535,11 @@ test("remind after a completion update and the first TODO check after compaction
     const read = "SELECT * FROM todos";
     const current = message("", { toolRequests: [{ name: "sql", toolCallId: "read", arguments: { query: read } }] });
     assert.match(post([sql], query)?.additionalContext, /完了条件/);
-    assert.match(post([compact, current], read)?.additionalContext, /圧縮/);
+    const resumed = post([compact, current], read)?.additionalContext;
+    assert.match(resumed, /圧縮.*要約に無い条件.*session_store_sql.*events\.jsonl/);
+    const marked = [compact, current, { type: "hook.end", data: { output: { additionalContext: resumed } } }];
+    assert.equal(run("context-advice", "", marked, { prompt: "続けて" }), undefined);
+    assert.equal(run("context-advice", "", [compact, current], { prompt: "続けて" }).additionalContext.indexOf("要約に無い条件"), 0);
     const anonymous = { toolName: "sql", toolArgs: { query: read } };
     assert.match(run("handoff", "", [compact, current], anonymous)?.additionalContext, /圧縮/);
     assert.equal(run("handoff", "", [compact, sql, success, current], anonymous), undefined);

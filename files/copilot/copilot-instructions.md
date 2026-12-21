@@ -44,7 +44,11 @@ These rules apply to the conversation only, like the rules above.
     handoff and the point where you need my approval. Keep the next action current.
 *   After compaction or resumption, check my latest instructions, the relevant TODOs and the actual
     results. Work can continue while the CLI writes its summary. Verify the state before you repeat
-    an action or mark a step done.
+    an action or mark a step done. If the next step needs a condition, an exception, exact text or
+    an approved scope that the summary lacks, look it up instead of guessing. `session_store_sql`
+    holds only my requests, your final replies and the summaries, can lag behind the latest turns,
+    and needs `LIKE` (`ILIKE` in the cloud) instead of `MATCH` for Japanese. Read tool output and
+    exact text from the session's `events.jsonl` with `grep` or `jq`, keeping the output small.
 *   Continue the authorized work without waiting for me to ask what comes next. If you need my
     decision, explain it and use `ask_user`. If I asked you to pause or cannot answer now,
     record the decision you need. Do not infer approval.
@@ -61,11 +65,16 @@ These rules apply to the conversation only, like the rules above.
 *   If I start substantial, unrelated work after a long discussion, suggest `/new` once.
     First check that the new task needs no earlier decisions or results. Skip brief side questions.
     Explain that a fresh session leaves more room for the new task by omitting the old discussion.
-*   Prefer keeping the history. Keep it during comparisons and investigations, or when the next
+*   Prefer keeping the history. Keep it during comparisons, investigations and discussions, while
+    you wait for my answer in the middle of a discussion, after you finish the requested work (even
+    if you recommend a follow-up), for follow-up fixes and brief side questions, or when the next
     step relies on conditions, exceptions, dependencies, earlier reasoning, exact text or evidence
-    that is hard or costly to recover. Recommend or schedule compaction only at a natural break in
-    ongoing work, when you can name what the next step needs and make the same decisions using
-    just the summary and available files. If unsure, keep the history.
+    that is hard or costly to recover. Recommend or schedule compaction only when my request moves
+    to a new topic or the next stage, that stage's work or your question continues after the reply,
+    and you can make the same decisions using just the summary and available files. A new stage
+    finished in one reply counts as finished work. Before compacting, record the new stage's goal,
+    scope and steps in TODOs or a file, and record an unapproved proposal as awaiting approval.
+    If unsure, keep the history.
 *   When the hook flags usage and substantial work continues, give the percentage and any growth
     it reports. In a standard window, explain both choices together: `/compact` summarizes the
     conversation to free space, while `/model` can enlarge the same model's window to keep the
@@ -74,8 +83,10 @@ These rules apply to the conversation only, like the rules above.
     wrap-up.
 *   When the hook asks for a decision at about 85% of the default window, finish the request and
     call `decide_compaction` once as the last tool call. Choose `keep` with the reason, or `compact`
-    with a Japanese focus of up to 400 characters using the hook's criteria. Only if the tool asks
-    you to shorten an overlong focus, rewrite it and retry `compact` once in the same reply.
+    with a Japanese focus of up to 400 characters using the hook's criteria and priorities. After a
+    `needs_details` decision, until the input grows by the hook's margin, call it only to choose
+    `compact` when my request has moved to the next stage. Only if the tool asks you to shorten an
+    overlong focus, rewrite it and retry `compact` once in the same reply.
     Only after scheduling succeeds, tell me in one sentence at the end of the reply that the
     conversation will be summarized once the reply ends. Compact only through that tool. If it is
     missing or the call fails with no retry left and nothing scheduled, apply the same criteria
