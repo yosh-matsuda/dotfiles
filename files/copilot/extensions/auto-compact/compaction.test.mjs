@@ -121,6 +121,7 @@ test("cache the catalog's long windows and use them instead of the built-in ones
     await s.auto.refreshWindows();
     const cached = () => JSON.parse(readFileSync(cacheFile, "utf8")).models;
     assert.deepEqual(cached(), {
+        "claude-opus-5.6": { standard: 200000, priceJump: false },
         "claude-opus-5.5": { standard: 200000, priceJump: false },
         "claude-sonnet-5": { standard: 200000, priceJump: false },
         "claude-haiku-5.5": { standard: 100000, priceJump: true },
@@ -148,7 +149,7 @@ test("cache the catalog's long windows and use them instead of the built-in ones
     } });
     await restricted.auto.refreshWindows();
     assert.deepEqual(Object.keys(cached()).sort(),
-        ["claude-haiku-5.5", "claude-opus-5.5", "claude-sonnet-5", "gemini-4-neon", "gpt-6.1-sol", "grok-4.7"]);
+        ["claude-haiku-5.5", "claude-opus-5.5", "claude-opus-5.6", "claude-sonnet-5", "gemini-4-neon", "gpt-6.1-sol", "grok-4.7"]);
     const restarted = setup({ env: s.env, models: new Error("offline") });
     await restarted.auto.refreshWindows();
     assert.match(restarted.logs.at(-1).message, /could not cache.*offline/);

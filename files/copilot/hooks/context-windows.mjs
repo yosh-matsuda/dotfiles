@@ -13,6 +13,7 @@ const PRICES = ["input_price", "output_price", "cache_read_price", "cache_write_
 // Used only while no cache with a valid entry exists. priceJump: the long tier bills more per token above the default budget.
 const FALLBACK = [
     ["gpt-6.3-astra", { standard: 272000, priceJump: true }],
+    ["claude-opus-5.6", { standard: 200000, priceJump: false }],
     ["claude-opus-5.5", { standard: 200000, priceJump: false }],
 ];
 
