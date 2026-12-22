@@ -80,12 +80,12 @@
       },
       "general-purpose": {
         "contextTier": "inherit",
-        "effortLevel": "high",
+        "effortLevel": "inherit",
         "model": "inherit"
       },
       "research": {
         "contextTier": "inherit",
-        "effortLevel": "high",
+        "effortLevel": "inherit",
         "model": "inherit"
       },
       "rubber-duck": {
